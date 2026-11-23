@@ -74,7 +74,7 @@ fn find_and_save_target_session(
 ) -> Result<Option<Session>> {
     for attempt in 0..3 {
         if let Some(session) = provider.find_recent_session(cwd, started_at)? {
-            return super::add::add_discovered_session(session);
+            return super::add::add_discovered_session(session, None);
         }
         if attempt < 2 {
             thread::sleep(Duration::from_millis(200));

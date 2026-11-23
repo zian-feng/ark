@@ -82,9 +82,13 @@ enum Command {
         #[arg(value_enum)]
         mode: Option<AutoMode>,
 
-        /// Ask before saving each detected session (requires `on`).
+        /// Save with an automatic alias instead of prompting (requires `on`).
         #[arg(long)]
-        confirm: bool,
+        silent: bool,
+
+        /// Prompt for an alias after each detected session (the default).
+        #[arg(long, conflicts_with = "silent")]
+        prompt: bool,
     },
 
     /// Print shell integration code.
@@ -218,8 +222,15 @@ impl Cli {
                 print_list()?;
             }
 
-            (Some(Command::Auto { mode, confirm }), None) => {
-                configure_auto(mode, confirm)?;
+            (
+                Some(Command::Auto {
+                    mode,
+                    silent,
+                    prompt,
+                }),
+                None,
+            ) => {
+                configure_auto(mode, silent, prompt)?;
             }
 
             (Some(Command::Init { shell: Shell::Zsh }), None) => {
@@ -276,42 +287,53 @@ impl Cli {
     }
 }
 
-fn configure_auto(mode: Option<AutoMode>, confirm: bool) -> Result<()> {
+fn configure_auto(mode: Option<AutoMode>, silent: bool, prompt: bool) -> Result<()> {
     let mut config = Config::load()?;
     match mode {
         Some(AutoMode::On) => {
             config.auto_mode = true;
-            config.auto_confirm = confirm;
+            config.auto_silent = silent;
             config.save()?;
-            println!(
-                "Ark auto mode is on{}. Add `eval \"$(ark init zsh)\"` to ~/.zshrc if you have not installed the hook.",
-                if confirm {
-                    " (confirmation required)"
-                } else {
-                    ""
-                }
-            );
+            print_auto_status(&config, true);
         }
         Some(AutoMode::Off) => {
-            if confirm {
-                bail!("`--confirm` can only be used with `ark auto on`");
+            if silent || prompt {
+                bail!("`--silent` and `--prompt` can only be used with `ark auto on`");
             }
             config.auto_mode = false;
-            config.auto_confirm = false;
             config.save()?;
             println!("Ark auto mode is off.");
         }
-        None => println!(
-            "Ark auto mode is {}{}.",
-            if config.auto_mode { "on" } else { "off" },
-            if config.auto_mode && config.auto_confirm {
-                " (confirmation required)"
-            } else {
-                ""
+        None => {
+            if silent || prompt {
+                bail!("`--silent` and `--prompt` require `ark auto on`");
             }
-        ),
+            config.auto_mode = !config.auto_mode;
+            config.save()?;
+            print_auto_status(&config, false);
+        }
     }
     Ok(())
+}
+
+fn print_auto_status(config: &Config, show_setup_hint: bool) {
+    if !config.auto_mode {
+        println!("Ark auto mode is off.");
+        return;
+    }
+    println!(
+        "Ark auto mode is on ({}).{}",
+        if config.auto_silent {
+            "silent"
+        } else {
+            "prompting for aliases"
+        },
+        if show_setup_hint {
+            " Add `eval \"$(ark init zsh)\"` to ~/.zshrc if you have not installed the hook."
+        } else {
+            ""
+        }
+    );
 }
 
 fn print_list() -> Result<()> {

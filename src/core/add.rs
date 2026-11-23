@@ -1,6 +1,6 @@
 use crate::{
     providers::{self, DiscoveredSession},
-    slug::{MAX_ALIAS_LENGTH, auto_slugify, slugify},
+    slug::{MAX_ALIAS_LENGTH, auto_slugify, user_slugify},
     storage::{Database, MAX_DESCRIPTION_LENGTH, NewSession, Session},
 };
 
@@ -67,15 +67,7 @@ pub fn add_new_session(
     )?;
 
     let id = match alias {
-        Some(alias) => {
-            let id = slugify(alias);
-
-            if id.is_empty() {
-                bail!("alias must contain at least one letter or number")
-            }
-
-            id
-        }
+        Some(alias) => user_slugify(alias)?,
 
         None => session_id.to_owned(),
     };
@@ -115,7 +107,10 @@ pub fn add_new_session(
 
 /// Adds a provider session found by Ark itself. Existing sessions are skipped so
 /// shell hooks can safely run after every provider command.
-pub fn add_discovered_session(discovered: DiscoveredSession) -> Result<Option<Session>> {
+pub fn add_discovered_session(
+    discovered: DiscoveredSession,
+    user_alias: Option<&str>,
+) -> Result<Option<Session>> {
     let database = Database::open()?;
 
     if database
@@ -131,13 +126,19 @@ pub fn add_discovered_session(discovered: DiscoveredSession) -> Result<Option<Se
         discovered.provider,
         &discovered.session_id,
     )?;
-    let base_id = auto_slugify(&description);
-    let base_id = if base_id.is_empty() {
-        discovered.session_id.clone()
-    } else {
-        base_id
+    let id = match user_alias {
+        Some(alias) => normalize_user_alias(alias)?,
+        None => {
+            let base_id = automatic_alias(&description, &discovered.session_id);
+            next_available_alias(&database, &base_id)?
+        }
     };
-    let id = next_available_alias(&database, &base_id)?;
+
+    if let Some(existing_session_id) = database.find_session_id_by_alias(&id)? {
+        bail!(
+            "alias `{id}` is already used by session `{existing_session_id}`; choose another alias"
+        );
+    }
 
     database
         .add_session(NewSession {
@@ -150,6 +151,30 @@ pub fn add_discovered_session(discovered: DiscoveredSession) -> Result<Option<Se
             starred: false,
         })
         .map(Some)
+}
+
+/// The fallback shown by prompt-mode auto-save before a user supplies an alias.
+pub fn suggested_alias(discovered: &DiscoveredSession) -> Result<String> {
+    let description = choose_description(
+        None,
+        discovered.preview.as_deref(),
+        discovered.provider,
+        &discovered.session_id,
+    )?;
+    Ok(automatic_alias(&description, &discovered.session_id))
+}
+
+pub fn normalize_user_alias(alias: &str) -> Result<String> {
+    user_slugify(alias)
+}
+
+fn automatic_alias(description: &str, session_id: &str) -> String {
+    let alias = auto_slugify(description);
+    if alias.is_empty() {
+        session_id.to_owned()
+    } else {
+        alias
+    }
 }
 
 fn next_available_alias(database: &Database, base_id: &str) -> Result<String> {

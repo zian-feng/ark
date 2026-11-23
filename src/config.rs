@@ -11,7 +11,7 @@ pub struct Config {
     #[serde(default)]
     pub auto_mode: bool,
     #[serde(default)]
-    pub auto_confirm: bool,
+    pub auto_silent: bool,
 }
 
 impl Config {
@@ -66,16 +66,17 @@ mod tests {
         let path = temporary_directory.path().join("config.toml");
 
         assert!(!Config::load_at(&path)?.auto_mode);
+        assert!(!Config::load_at(&path)?.auto_silent);
 
         let config = Config {
             auto_mode: true,
-            auto_confirm: true,
+            auto_silent: true,
         };
         config.save_at(&path)?;
         let loaded = Config::load_at(&path)?;
 
         assert!(loaded.auto_mode);
-        assert!(loaded.auto_confirm);
+        assert!(loaded.auto_silent);
         Ok(())
     }
 }

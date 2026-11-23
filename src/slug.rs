@@ -2,6 +2,7 @@
 /// and picker layouts. This applies to generated aliases only; a user may
 /// intentionally choose a longer alias.
 pub const MAX_ALIAS_LENGTH: usize = 24;
+pub const MAX_USER_ALIAS_LENGTH: usize = 64;
 
 pub fn slugify(input: &str) -> String {
     let mut slug = String::new();
@@ -28,6 +29,18 @@ pub fn auto_slugify(input: &str) -> String {
     shorten_slug(slugify(input))
 }
 
+/// Normalizes a user-selected alias without shortening it.
+pub fn user_slugify(input: &str) -> anyhow::Result<String> {
+    let slug = slugify(input);
+    if slug.is_empty() {
+        anyhow::bail!("alias must contain at least one letter or number");
+    }
+    if slug.chars().count() > MAX_USER_ALIAS_LENGTH {
+        anyhow::bail!("alias must be at most {MAX_USER_ALIAS_LENGTH} characters");
+    }
+    Ok(slug)
+}
+
 fn shorten_slug(slug: String) -> String {
     if slug.len() <= MAX_ALIAS_LENGTH {
         return slug;
@@ -45,7 +58,7 @@ fn shorten_slug(slug: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ALIAS_LENGTH, auto_slugify, slugify};
+    use super::{MAX_ALIAS_LENGTH, MAX_USER_ALIAS_LENGTH, auto_slugify, slugify, user_slugify};
 
     #[test]
     fn converts_words_to_kebab_case() {
@@ -92,5 +105,16 @@ mod tests {
     fn user_slug_is_not_shortened() {
         let alias = "this-is-an-intentionally-long-user-defined-alias";
         assert_eq!(slugify(alias), alias);
+    }
+
+    #[test]
+    fn user_alias_has_a_generous_limit_and_a_clear_error() {
+        assert!(user_slugify(&"a".repeat(MAX_USER_ALIAS_LENGTH)).is_ok());
+        assert!(
+            user_slugify(&"a".repeat(MAX_USER_ALIAS_LENGTH + 1))
+                .unwrap_err()
+                .to_string()
+                .contains("at most")
+        );
     }
 }

@@ -8,8 +8,12 @@ eval "$(ark init zsh)"
 ark auto on
 ```
 
-Keep `eval "$(ark init zsh)"` in `~/.zshrc` for new terminals. Use
-`ark auto on --confirm` to ask before saving, or `ark auto off` to disable it.
+Keep `eval "$(ark init zsh)"` in `~/.zshrc` for new terminals. `ark auto on`
+prompts for an alias after each detected session; press Enter for Ark's
+suggestion, type `s` or `q` to skip, or type your own alias. Use
+`ark auto on --silent` to save with generated aliases without prompting, and
+`ark auto off` to disable it. `ark auto` toggles auto mode while preserving the
+chosen prompt/silent behavior.
 
 The same Zsh integration provides dynamic completion from Ark's local registry:
 type `ark <Tab>` to complete a saved alias, or use Tab after `rm`, `star`,

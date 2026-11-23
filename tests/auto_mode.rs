@@ -18,7 +18,11 @@ impl Fixture {
             directory: tempfile::tempdir().unwrap(),
         };
         fs::create_dir_all(this.home().join(".ark")).unwrap();
-        fs::write(this.home().join(".ark/config.toml"), "auto_mode = true\n").unwrap();
+        fs::write(
+            this.home().join(".ark/config.toml"),
+            "auto_mode = true\nauto_silent = true\n",
+        )
+        .unwrap();
         this
     }
 
@@ -270,6 +274,23 @@ fn completion_endpoint_lists_saved_ark_keys() {
         String::from_utf8_lossy(&output.stdout),
         "codex-session-completi\n"
     );
+}
+
+#[test]
+fn auto_toggles_without_changing_mode_and_on_defaults_to_prompt() -> anyhow::Result<()> {
+    let f = Fixture::new();
+    assert!(String::from_utf8_lossy(&f.run(&["auto"]).stdout).contains("off"));
+    assert!(fs::read_to_string(f.home().join(".ark/config.toml"))?.contains("auto_silent = true"));
+
+    assert!(String::from_utf8_lossy(&f.run(&["auto"]).stdout).contains("on (silent)"));
+    assert!(
+        String::from_utf8_lossy(&f.run(&["auto", "on"]).stdout).contains("prompting for aliases")
+    );
+    assert!(fs::read_to_string(f.home().join(".ark/config.toml"))?.contains("auto_silent = false"));
+    assert!(
+        String::from_utf8_lossy(&f.run(&["auto", "on", "--silent"]).stdout).contains("on (silent)")
+    );
+    Ok(())
 }
 
 #[cfg(unix)]

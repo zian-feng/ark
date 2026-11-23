@@ -9,7 +9,12 @@ use std::{
 use anyhow::Result;
 use chrono::{Duration as ChronoDuration, Utc};
 
-use crate::{config::Config, core, providers};
+use crate::{
+    config::Config,
+    core,
+    providers::{self, DiscoveredSession},
+    storage::Session,
+};
 
 pub fn pre(provider: &str, cwd: PathBuf, pid: u32) -> Result<()> {
     if !Config::load()?.auto_mode {
@@ -108,16 +113,12 @@ pub fn post(pid: u32) -> Result<()> {
                 if scan.errors.is_empty()
                     && let Some(session) = scan.sessions.pop()
                 {
-                    if config.auto_confirm {
-                        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-                            unresolved.push(pending_session);
-                            continue;
-                        }
-                        if !confirm(&session)? {
-                            continue;
-                        }
-                    }
-                    match core::add::add_discovered_session(session) {
+                    let saved = if config.auto_silent {
+                        core::add::add_discovered_session(session, None)
+                    } else {
+                        prompt_and_save(session)
+                    };
+                    match saved {
                         Ok(saved) => {
                             if let Some(saved) = saved {
                                 println!("Ark: saved `{}` ({})", saved.id, saved.provider);
@@ -153,19 +154,73 @@ pub fn post(pid: u32) -> Result<()> {
     Ok(())
 }
 
-fn confirm(session: &providers::DiscoveredSession) -> Result<bool> {
+fn prompt_and_save(session: DiscoveredSession) -> Result<Option<Session>> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        return Ok(false);
+        anyhow::bail!("cannot prompt for an alias without an interactive terminal");
     }
-    print!(
-        "Ark detected a new {} session. Save it? [Y/n] ",
-        session.provider
-    );
-    io::stdout().flush()?;
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    Ok(!matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "n" | "no"
-    ))
+    let suggested = core::add::suggested_alias(&session)?;
+    loop {
+        print!(
+            "Ark: save this {} session as [{suggested}]? Enter = use suggestion · type alias · s/q = skip: ",
+            session.provider
+        );
+        io::stdout().flush()?;
+        let mut answer = String::new();
+        if io::stdin().read_line(&mut answer)? == 0 {
+            return Ok(None);
+        }
+        let alias = match parse_alias_answer(&answer) {
+            Ok(AliasAnswer::Skip) => return Ok(None),
+            Ok(AliasAnswer::Automatic) => None,
+            Ok(AliasAnswer::Named(alias)) => Some(alias),
+            Err(error) => {
+                eprintln!("Ark: {error}. Try again, or type s to skip.");
+                continue;
+            }
+        };
+        match core::add::add_discovered_session(session.clone(), alias.as_deref()) {
+            Ok(saved) => return Ok(saved),
+            Err(error) => eprintln!("Ark: {error}. Try again, or type s to skip."),
+        }
+    }
+}
+
+enum AliasAnswer {
+    Automatic,
+    Named(String),
+    Skip,
+}
+
+fn parse_alias_answer(answer: &str) -> Result<AliasAnswer> {
+    let answer = answer.trim();
+    if matches!(
+        answer.to_ascii_lowercase().as_str(),
+        "s" | "skip" | "q" | "quit" | "\x1b"
+    ) {
+        return Ok(AliasAnswer::Skip);
+    }
+    if answer.is_empty() {
+        return Ok(AliasAnswer::Automatic);
+    }
+    Ok(AliasAnswer::Named(core::add::normalize_user_alias(answer)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::slug::MAX_USER_ALIAS_LENGTH;
+
+    use super::{AliasAnswer, parse_alias_answer};
+
+    #[test]
+    fn prompt_accepts_a_default_alias_or_skips_without_saving() -> anyhow::Result<()> {
+        assert!(matches!(parse_alias_answer("\n")?, AliasAnswer::Automatic));
+        assert!(matches!(parse_alias_answer("q")?, AliasAnswer::Skip));
+        assert!(matches!(parse_alias_answer("skip")?, AliasAnswer::Skip));
+        assert!(matches!(
+            parse_alias_answer("Ark revision")?,
+            AliasAnswer::Named(alias) if alias == "ark-revision"
+        ));
+        assert!(parse_alias_answer(&"x".repeat(MAX_USER_ALIAS_LENGTH + 1)).is_err());
+        Ok(())
+    }
 }
