@@ -6,6 +6,8 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
+use crate::storage::MAX_DESCRIPTION_LENGTH;
+
 use super::app::App;
 
 const ALIAS_DISPLAY_LENGTH: usize = 25;
@@ -20,13 +22,20 @@ pub fn render(frame: &mut Frame, app: &App) {
         ])
         .split(frame.area());
 
-    let search_label = if app.searching {
+    let search_label = if app.editing_description {
+        "Description (editing)"
+    } else if app.searching {
         "Search (typing)"
     } else {
         "Search (/)"
     };
-    let search = Paragraph::new(app.query.as_str())
-        .block(Block::default().borders(Borders::ALL).title(search_label));
+    let input = if app.editing_description {
+        app.description_input.as_str()
+    } else {
+        app.query.as_str()
+    };
+    let search =
+        Paragraph::new(input).block(Block::default().borders(Borders::ALL).title(search_label));
     frame.render_widget(search, areas[0]);
 
     let sessions = app.visible_sessions();
@@ -63,15 +72,34 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
     frame.render_stateful_widget(list, areas[1], &mut state);
 
-    let footer_text = if app.status.is_empty() {
-        "/ search  ↑↓ move  Enter resume  s star  u unstar  q quit"
+    let footer_text = if app.editing_description {
+        format!(
+            "↵ save  Esc cancel  Ctrl-U clear  {}/{}",
+            app.description_input.chars().count(),
+            MAX_DESCRIPTION_LENGTH
+        )
     } else {
-        app.status.as_str()
+        "/ search  ↑↓ move  ↵ resume  s star  u unstar  d edit description  q quit".to_owned()
     };
+    let status = app.status().unwrap_or_default();
+    let footer_areas = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(status.chars().count() as u16 + 2),
+        ])
+        .split(areas[2]);
     let footer = Paragraph::new(footer_text)
         .block(Block::default().borders(Borders::TOP))
         .wrap(Wrap { trim: true });
-    frame.render_widget(footer, areas[2]);
+    frame.render_widget(footer, footer_areas[0]);
+
+    if !status.is_empty() {
+        frame.render_widget(
+            Paragraph::new(status).block(Block::default().borders(Borders::TOP)),
+            footer_areas[1],
+        );
+    }
 }
 
 fn truncate(value: &str, limit: usize) -> String {

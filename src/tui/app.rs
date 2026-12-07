@@ -1,13 +1,25 @@
+use std::time::{Duration, Instant};
+
 use anyhow::Result;
 
-use crate::{core, storage::SessionSummary};
+use crate::{
+    core,
+    storage::{MAX_DESCRIPTION_LENGTH, SessionSummary},
+};
+
+struct Status {
+    text: String,
+    expires_at: Instant,
+}
 
 pub struct App {
     sessions: Vec<SessionSummary>,
     pub query: String,
     pub searching: bool,
+    pub editing_description: bool,
+    pub description_input: String,
     pub selected: usize,
-    pub status: String,
+    status: Option<Status>,
 }
 
 impl App {
@@ -16,8 +28,10 @@ impl App {
             sessions: core::list::list_sessions()?,
             query: String::new(),
             searching: false,
+            editing_description: false,
+            description_input: String::new(),
             selected: 0,
-            status: String::new(),
+            status: None,
         })
     }
 
@@ -66,7 +80,59 @@ impl App {
     }
 
     pub fn set_status(&mut self, status: impl Into<String>) {
-        self.status = status.into();
+        self.status = Some(Status {
+            text: status.into(),
+            expires_at: Instant::now() + Duration::from_secs(2),
+        });
+    }
+
+    pub fn set_error(&mut self, error: impl Into<String>) {
+        self.status = Some(Status {
+            text: error.into(),
+            expires_at: Instant::now() + Duration::from_secs(5),
+        });
+    }
+
+    pub fn status(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .filter(|status| status.expires_at > Instant::now())
+            .map(|status| status.text.as_str())
+    }
+
+    pub fn begin_description_edit(&mut self) {
+        if let Some(session) = self.visible_sessions().get(self.selected) {
+            self.description_input = session.description.clone();
+            self.editing_description = true;
+        }
+    }
+
+    pub fn cancel_description_edit(&mut self) {
+        self.description_input.clear();
+        self.editing_description = false;
+    }
+
+    pub fn finish_description_edit(&mut self) {
+        self.cancel_description_edit();
+    }
+
+    pub fn append_description_character(&mut self, character: char) {
+        if self.description_input.chars().count() >= MAX_DESCRIPTION_LENGTH {
+            self.set_error(format!(
+                "Description is limited to {MAX_DESCRIPTION_LENGTH} characters."
+            ));
+            return;
+        }
+
+        self.description_input.push(character);
+    }
+
+    pub fn remove_last_description_character(&mut self) {
+        self.description_input.pop();
+    }
+
+    pub fn clear_description_input(&mut self) {
+        self.description_input.clear();
     }
 
     fn clamp_selection(&mut self) {
@@ -125,8 +191,10 @@ mod tests {
             ],
             query: "dpl".to_owned(),
             searching: false,
+            editing_description: false,
+            description_input: String::new(),
             selected: 0,
-            status: String::new(),
+            status: None,
         };
 
         assert_eq!(app.selected_key().as_deref(), Some("deploy"));

@@ -71,6 +71,9 @@ fn run_event_loop(terminal: &mut ArkTerminal) -> Result<Option<String>> {
             Action::Resume(key) => return Ok(Some(key)),
             Action::Star(key) => update_star(&mut app, &key, true),
             Action::Unstar(key) => update_star(&mut app, &key, false),
+            Action::SaveDescription { key, description } => {
+                update_description(&mut app, &key, &description)
+            }
         }
     }
 }
@@ -78,6 +81,18 @@ fn run_event_loop(terminal: &mut ArkTerminal) -> Result<Option<String>> {
 fn update_star(app: &mut App, key: &str, starred: bool) {
     match core::star::set_starred(key, starred).and_then(|_| app.refresh()) {
         Ok(()) => app.set_status(if starred { "Starred." } else { "Unstarred." }),
-        Err(error) => app.set_status(format!("Error: {error:#}")),
+        Err(error) => app.set_error(format!("Error: {error:#}")),
+    }
+}
+
+fn update_description(app: &mut App, key: &str, description: &str) {
+    match core::update::update_session(key, None, Some(description), None, None)
+        .and_then(|_| app.refresh())
+    {
+        Ok(()) => {
+            app.finish_description_edit();
+            app.set_status("Description updated.");
+        }
+        Err(error) => app.set_error(format!("Error: {error:#}")),
     }
 }
