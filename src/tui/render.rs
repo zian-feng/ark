@@ -13,6 +13,16 @@ use super::app::App;
 const ALIAS_DISPLAY_LENGTH: usize = 25;
 
 pub fn render(frame: &mut Frame, app: &App) {
+    if app.details_open {
+        let areas = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(3), Constraint::Length(2)])
+            .split(frame.area());
+        render_details(frame, areas[0], app);
+        render_footer(frame, areas[1], app);
+        return;
+    }
+
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -72,14 +82,58 @@ pub fn render(frame: &mut Frame, app: &App) {
     }
     frame.render_stateful_widget(list, areas[1], &mut state);
 
+    render_footer(frame, areas[2], app);
+}
+
+fn render_details(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
+    let Some(session) = app.selected_session() else {
+        return;
+    };
+
+    let alias = if session.id == session.session_id {
+        "—"
+    } else {
+        session.id.as_str()
+    };
+    let description = if session.description.is_empty() {
+        "—"
+    } else {
+        session.description.as_str()
+    };
+    let details = format!(
+        "Alias: {alias}\n\
+         Session ID: {}\n\
+         Provider: {}\n\
+         Directory: {}\n\n\
+         Description:\n{description}",
+        session.session_id,
+        session.provider,
+        session.cwd.display(),
+    );
+    frame.render_widget(
+        Paragraph::new(details)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title("Session details"),
+            )
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn render_footer(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     let footer_text = if app.editing_description {
         format!(
             "↵ save  Esc cancel  Ctrl-U clear  {}/{}",
             app.description_input.chars().count(),
             MAX_DESCRIPTION_LENGTH
         )
+    } else if app.details_open {
+        "← back  ↵ resume  s star  u unstar  d edit description  q quit".to_owned()
     } else {
-        "/ search  ↑↓ move  ↵ resume  s star  u unstar  d edit description  q quit".to_owned()
+        "/ search  ↑↓ move  ↵ resume  → details  s star  u unstar  d edit description  q quit"
+            .to_owned()
     };
     let status = app.status().unwrap_or_default();
     let footer_areas = Layout::default()
@@ -88,7 +142,7 @@ pub fn render(frame: &mut Frame, app: &App) {
             Constraint::Min(0),
             Constraint::Length(status.chars().count() as u16 + 2),
         ])
-        .split(areas[2]);
+        .split(area);
     let footer = Paragraph::new(footer_text)
         .block(Block::default().borders(Borders::TOP))
         .wrap(Wrap { trim: true });

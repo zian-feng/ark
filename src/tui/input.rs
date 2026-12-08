@@ -20,6 +20,10 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         return handle_description_key(app, key);
     }
 
+    if app.details_open {
+        return handle_details_key(app, key);
+    }
+
     if app.searching {
         return handle_search_key(app, key);
     }
@@ -40,11 +44,33 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             app.begin_description_edit();
             Action::None
         }
+        KeyCode::Right => {
+            app.open_details();
+            Action::None
+        }
         KeyCode::Char('/') => {
             app.searching = true;
             Action::None
         }
         KeyCode::Esc | KeyCode::Char('q') => Action::Quit,
+        _ => Action::None,
+    }
+}
+
+fn handle_details_key(app: &mut App, key: KeyEvent) -> Action {
+    match key.code {
+        KeyCode::Left | KeyCode::Esc => {
+            app.close_details();
+            Action::None
+        }
+        KeyCode::Enter => app.selected_key().map_or(Action::None, Action::Resume),
+        KeyCode::Char('s') => app.selected_key().map_or(Action::None, Action::Star),
+        KeyCode::Char('u') => app.selected_key().map_or(Action::None, Action::Unstar),
+        KeyCode::Char('d') => {
+            app.begin_description_edit();
+            Action::None
+        }
+        KeyCode::Char('q') => Action::Quit,
         _ => Action::None,
     }
 }

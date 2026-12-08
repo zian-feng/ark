@@ -16,6 +16,7 @@ pub struct App {
     sessions: Vec<SessionSummary>,
     pub query: String,
     pub searching: bool,
+    pub details_open: bool,
     pub editing_description: bool,
     pub description_input: String,
     pub selected: usize,
@@ -28,6 +29,7 @@ impl App {
             sessions: core::list::list_sessions()?,
             query: String::new(),
             searching: false,
+            details_open: false,
             editing_description: false,
             description_input: String::new(),
             selected: 0,
@@ -49,9 +51,11 @@ impl App {
     }
 
     pub fn selected_key(&self) -> Option<String> {
-        self.visible_sessions()
-            .get(self.selected)
-            .map(|session| session.id.clone())
+        self.selected_session().map(|session| session.id.clone())
+    }
+
+    pub fn selected_session(&self) -> Option<&SessionSummary> {
+        self.visible_sessions().get(self.selected).copied()
     }
 
     pub fn move_selection(&mut self, amount: isize) {
@@ -79,6 +83,14 @@ impl App {
         self.selected = 0;
     }
 
+    pub fn open_details(&mut self) {
+        self.details_open = self.selected_session().is_some();
+    }
+
+    pub fn close_details(&mut self) {
+        self.details_open = false;
+    }
+
     pub fn set_status(&mut self, status: impl Into<String>) {
         self.status = Some(Status {
             text: status.into(),
@@ -103,6 +115,7 @@ impl App {
     pub fn begin_description_edit(&mut self) {
         if let Some(session) = self.visible_sessions().get(self.selected) {
             self.description_input = session.description.clone();
+            self.details_open = false;
             self.editing_description = true;
         }
     }
@@ -179,6 +192,7 @@ mod tests {
                     id: "auth-refactor".to_owned(),
                     session_id: "one".to_owned(),
                     provider: "codex".to_owned(),
+                    cwd: std::path::PathBuf::from("/example/codex"),
                     description: String::new(),
                 },
                 SessionSummary {
@@ -186,11 +200,13 @@ mod tests {
                     id: "deploy".to_owned(),
                     session_id: "two".to_owned(),
                     provider: "claude".to_owned(),
+                    cwd: std::path::PathBuf::from("/example/claude"),
                     description: String::new(),
                 },
             ],
             query: "dpl".to_owned(),
             searching: false,
+            details_open: false,
             editing_description: false,
             description_input: String::new(),
             selected: 0,

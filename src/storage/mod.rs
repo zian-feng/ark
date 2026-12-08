@@ -30,6 +30,7 @@ pub struct SessionSummary {
     pub id: String,
     pub session_id: String,
     pub provider: String,
+    pub cwd: PathBuf,
     pub description: String,
 }
 
@@ -302,7 +303,7 @@ impl Database {
     pub fn list_sessions(&self) -> Result<Vec<SessionSummary>> {
         let mut statement = self.connection.prepare(
             r#"
-            SELECT starred, id, session_id, provider, description
+            SELECT starred, id, session_id, provider, cwd, description
             FROM sessions
             ORDER BY
                 starred DESC,
@@ -316,7 +317,8 @@ impl Database {
                 id: row.get(1)?,
                 session_id: row.get(2)?,
                 provider: row.get(3)?,
-                description: row.get(4)?,
+                cwd: PathBuf::from(row.get::<_, String>(4)?),
+                description: row.get(5)?,
             })
         })?;
 
