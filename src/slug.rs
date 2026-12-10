@@ -2,6 +2,7 @@
 /// and picker layouts. This applies to generated aliases only; a user may
 /// intentionally choose a longer alias.
 pub const MAX_ALIAS_LENGTH: usize = 24;
+pub const MAX_AUTOMATIC_ALIAS_WORDS: usize = 4;
 pub const MAX_USER_ALIAS_LENGTH: usize = 64;
 
 pub fn slugify(input: &str) -> String {
@@ -42,6 +43,12 @@ pub fn user_slugify(input: &str) -> anyhow::Result<String> {
 }
 
 fn shorten_slug(slug: String) -> String {
+    let slug = slug
+        .split('-')
+        .take(MAX_AUTOMATIC_ALIAS_WORDS)
+        .collect::<Vec<_>>()
+        .join("-");
+
     if slug.len() <= MAX_ALIAS_LENGTH {
         return slug;
     }
@@ -58,7 +65,10 @@ fn shorten_slug(slug: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ALIAS_LENGTH, MAX_USER_ALIAS_LENGTH, auto_slugify, slugify, user_slugify};
+    use super::{
+        MAX_ALIAS_LENGTH, MAX_AUTOMATIC_ALIAS_WORDS, MAX_USER_ALIAS_LENGTH, auto_slugify, slugify,
+        user_slugify,
+    };
 
     #[test]
     fn converts_words_to_kebab_case() {
@@ -89,8 +99,16 @@ mod tests {
     fn automatic_slugs_cap_at_a_word_boundary() {
         assert_eq!(
             auto_slugify("is the ark auto feature over engineered"),
-            "is-the-ark-auto-feature"
+            "is-the-ark-auto"
         );
+    }
+
+    #[test]
+    fn automatic_slugs_use_at_most_four_words() {
+        let slug = auto_slugify("this is all the frontend behavior we need");
+
+        assert_eq!(slug, "this-is-all-the");
+        assert!(slug.split('-').count() <= MAX_AUTOMATIC_ALIAS_WORDS);
     }
 
     #[test]
