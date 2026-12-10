@@ -13,6 +13,13 @@ const COLUMN_GAP: usize = 2;
 const FULL_SESSION_ID_WIDTH: usize = 38;
 const MIN_SESSION_ID_WIDTH: usize = 13;
 const DEFAULT_DESCRIPTION_WIDTH: usize = 80;
+// Some terminals wrap after writing exactly to their rightmost cell, even when
+// the next byte is only the newline emitted by `println!`. Terminal.app can
+// also reserve a cell for its scrollbar. Keep two cells free so a dynamically
+// sized `ark ls` row remains a single visual line.
+const TERMINAL_RIGHT_MARGIN: usize = 2;
+const TRUNCATION_MARKER: &str = "...";
+const TRUNCATION_MARKER_WIDTH: usize = TRUNCATION_MARKER.len();
 
 #[derive(Parser)]
 #[command(name = "ark", about = "Save and resume AI coding sessions")]
@@ -147,8 +154,11 @@ enum HookCommand {
 
 #[derive(Subcommand)]
 enum CompleteCommand {
-    /// Print one saved Ark key per line for shell completion.
+    /// Print saved Ark aliases, excluding rows that only have a native ID.
     Aliases,
+
+    /// Print native IDs for sessions that do not have an Ark alias.
+    SessionIds,
 }
 
 impl Cli {
@@ -266,8 +276,25 @@ impl Cli {
                 }),
                 None,
             ) => {
-                for session in core::list::list_sessions()? {
+                for session in core::list::list_sessions()?
+                    .into_iter()
+                    .filter(|session| session.id != session.session_id)
+                {
                     println!("{}", session.id);
+                }
+            }
+
+            (
+                Some(Command::Complete {
+                    command: CompleteCommand::SessionIds,
+                }),
+                None,
+            ) => {
+                for session in core::list::list_sessions()?
+                    .into_iter()
+                    .filter(|session| session.id == session.session_id)
+                {
+                    println!("{}", session.session_id);
                 }
             }
 
@@ -464,7 +491,8 @@ impl ListLayout {
             .map(|width| width.max("DESCRIPTION".chars().count()))
             .unwrap_or(0);
         let core_width = STAR_COLUMN_WIDTH + alias_width + provider_width + (3 * COLUMN_GAP);
-        let available = width.saturating_sub(core_width);
+        let usable_width = width.saturating_sub(TERMINAL_RIGHT_MARGIN);
+        let available = usable_width.saturating_sub(core_width);
         let reserved_session_width = available.min(MIN_SESSION_ID_WIDTH);
         let description_width = description_target.min(available - reserved_session_width);
         let session_id_width = (available - description_width).min(FULL_SESSION_ID_WIDTH);
@@ -492,10 +520,16 @@ fn truncate_end(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_owned();
     }
-    if limit == 1 {
-        return "…".to_owned();
+    if limit <= TRUNCATION_MARKER_WIDTH {
+        return TRUNCATION_MARKER[..limit].to_owned();
     }
-    format!("{}…", value.chars().take(limit - 1).collect::<String>())
+    format!(
+        "{}{TRUNCATION_MARKER}",
+        value
+            .chars()
+            .take(limit - TRUNCATION_MARKER_WIDTH)
+            .collect::<String>()
+    )
 }
 
 fn truncate_middle(value: &str, limit: usize) -> String {
@@ -505,12 +539,12 @@ fn truncate_middle(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_owned();
     }
-    if limit == 1 {
-        return "…".to_owned();
+    if limit <= TRUNCATION_MARKER_WIDTH {
+        return TRUNCATION_MARKER[..limit].to_owned();
     }
 
-    let suffix_length = 4.min((limit - 1) / 2);
-    let prefix_length = limit - 1 - suffix_length;
+    let suffix_length = 4.min((limit - TRUNCATION_MARKER_WIDTH) / 2);
+    let prefix_length = limit - TRUNCATION_MARKER_WIDTH - suffix_length;
     let prefix = value.chars().take(prefix_length).collect::<String>();
     let suffix = value
         .chars()
@@ -520,7 +554,7 @@ fn truncate_middle(value: &str, limit: usize) -> String {
         .chars()
         .rev()
         .collect::<String>();
-    format!("{prefix}…{suffix}")
+    format!("{prefix}{TRUNCATION_MARKER}{suffix}")
 }
 
 #[cfg(test)]
@@ -533,14 +567,14 @@ mod tests {
         let displayed = truncate_end(&description, 80);
 
         assert_eq!(displayed.chars().count(), 80);
-        assert!(displayed.ends_with('…'));
+        assert!(displayed.ends_with("..."));
     }
 
     #[test]
     fn truncates_session_ids_from_the_middle() {
         assert_eq!(
             truncate_middle("01a081a8-f246-7c53-bc45-52d17e01d6e4", 13),
-            "01a081a8…d6e4"
+            "01a081...d6e4"
         );
     }
 
@@ -550,7 +584,7 @@ mod tests {
 
         assert_eq!(full_session_id.alias_width, 5);
         assert_eq!(full_session_id.provider_width, 8);
-        assert_eq!(full_session_id.session_id_width, 36);
+        assert_eq!(full_session_id.session_id_width, 34);
         assert_eq!(full_session_id.description_width, 0);
     }
 
@@ -568,6 +602,6 @@ mod tests {
         let layout = ListLayout::for_terminal(100, &sessions);
 
         assert_eq!(layout.session_id_width, 13);
-        assert_eq!(layout.description_width, 55);
+        assert_eq!(layout.description_width, 53);
     }
 }

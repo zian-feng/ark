@@ -31,37 +31,59 @@ ark_precmd() {
   return 0
 }
 
-_ark_session_keys() {
+_ark_aliases() {
   reply=("${(@f)$(command ark _complete aliases 2>/dev/null)}")
 }
 
+_ark_unaliased_session_ids() {
+  reply=("${(@f)$(command ark _complete session-ids 2>/dev/null)}")
+}
+
+_ark_complete_sessions() {
+  local -a aliases session_ids
+  _ark_aliases
+  aliases=("${reply[@]}")
+  _ark_unaliased_session_ids
+  session_ids=("${reply[@]}")
+
+  if (( $#aliases )); then
+    # `-V` keeps the provider order: aliases first, then raw IDs. A named
+    # group prevents Zsh from interleaving these entries with commands.
+    compadd -V ark-sessions -X $'\n[sessions]' -a aliases
+    (( $#session_ids )) && compadd -V ark-sessions -a session_ids
+  elif (( $#session_ids )); then
+    compadd -V ark-sessions -X $'\n[sessions]' -a session_ids
+  fi
+}
+
 _ark() {
-  local -a commands
-  commands=(
-    'add:Add a provider session'
-    'rm:Remove a saved session'
-    'star:Star a saved session'
-    'unstar:Remove a session star'
-    'update:Update session metadata'
-    'fwd:Forward a session to another provider'
-    'list:List saved sessions'
-    'ls:List saved sessions'
-    'auto:Configure automatic saving'
-    'init:Print shell integration'
+  local -a command_names command_display
+  command_names=(add rm star unstar update fwd list ls auto init)
+  command_display=(
+    'add -- Add a provider session'
+    'rm -- Remove a saved session'
+    'star -- Star a saved session'
+    'unstar -- Remove a session star'
+    'update -- Update session metadata'
+    'fwd -- Forward a session to another provider'
+    'list -- List saved sessions'
+    'ls -- List saved sessions'
+    'auto -- Configure automatic saving'
+    'init -- Print shell integration'
   )
 
   if (( CURRENT == 2 )); then
-    _describe -t commands 'Ark command' commands
-    _ark_session_keys
-    _describe -t sessions 'saved session' reply
+    # `-d` replaces a candidate with its display text, so include the command
+    # itself in each label. `-V` keeps this group separate from sessions.
+    compadd -V ark-commands -X '[commands]' -d command_display -a command_names
+    _ark_complete_sessions
     return
   fi
 
   case "$words[2]" in
     rm|star|unstar|update|fwd)
       if (( CURRENT == 3 )); then
-        _ark_session_keys
-        _describe -t sessions 'saved session' reply
+        _ark_complete_sessions
       fi
       ;;
   esac
@@ -69,8 +91,20 @@ _ark() {
 
 add-zsh-hook preexec ark_preexec
 add-zsh-hook precmd ark_precmd
-if (( $+functions[compdef] )); then
+
+# `compinit` is commonly called later in .zshrc than this generated hook.
+# Register immediately when possible, otherwise retry once at the first prompt.
+_ark_register_completion() {
+  (( $+functions[compdef] )) || return 0
   compdef _ark ark
+  add-zsh-hook -d precmd _ark_register_completion
+  return 0
+}
+
+if (( $+functions[compdef] )); then
+  _ark_register_completion
+else
+  add-zsh-hook precmd _ark_register_completion
 fi
 "#
 }

@@ -10,16 +10,18 @@ ark auto on
 
 Keep `eval "$(ark init zsh)"` in `~/.zshrc` for new terminals. `ark auto on`
 prompts for an alias after each detected session; press Enter for Ark's
-suggestion, type `s` or `q` to skip, or type your own alias. Use
+suggestion, type your own alias, or press `q` to skip. Use
 `ark auto on --silent` to save with generated aliases without prompting, and
 `ark auto off` to disable it. `ark auto` toggles auto mode while preserving the
 chosen prompt/silent behavior.
 
 The same Zsh integration provides dynamic completion from Ark's local registry:
 type `ark <Tab>` to complete a saved alias, or use Tab after `rm`, `star`,
-`unstar`, `update`, or `fwd`. Your Zsh completion system must be initialized
-first (for example, `autoload -Uz compinit && compinit` in `.zshrc`); Ark does
-not run `compinit` itself.
+`unstar`, `update`, or `fwd`. Ark registers itself immediately when Zsh's
+completion system is already initialized, or at the first prompt when
+`compinit` appears later in `.zshrc`. Ark does not run `compinit` itself, so
+your `.zshrc` must still initialize it (for example,
+`autoload -Uz compinit && compinit`).
 
 ## Detection and retries
 
