@@ -161,7 +161,11 @@ pub fn suggested_alias(discovered: &DiscoveredSession) -> Result<String> {
         discovered.provider,
         &discovered.session_id,
     )?;
-    Ok(automatic_alias(&description, &discovered.session_id))
+    let database = Database::open()?;
+    next_available_alias(
+        &database,
+        &automatic_alias(&description, &discovered.session_id),
+    )
 }
 
 pub fn normalize_user_alias(alias: &str) -> Result<String> {
