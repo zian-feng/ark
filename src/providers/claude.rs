@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::{
     DiscoveredSession, HandoffContext, Provider, SessionIdHint, binary_on_path, is_non_task_prompt,
+    is_provider_banner,
 };
 
 pub struct ClaudeProvider;
@@ -93,6 +94,7 @@ impl Provider for ClaudeProvider {
             }
             if record["type"] == "ai-title"
                 && let Some(title) = record["aiTitle"].as_str()
+                && !is_provider_banner(title)
             {
                 preview = Some(title.to_owned());
             } else if preview.is_none() {
@@ -321,6 +323,10 @@ fn read_session_metadata(path: &Path, session_id: &str) -> Result<Option<Session
         if value.get("type").and_then(Value::as_str) == Some("ai-title")
             && belongs_to_session
             && title.is_none()
+            && !value
+                .get("aiTitle")
+                .and_then(Value::as_str)
+                .is_some_and(is_provider_banner)
         {
             title = value
                 .get("aiTitle")
@@ -329,7 +335,7 @@ fn read_session_metadata(path: &Path, session_id: &str) -> Result<Option<Session
         }
 
         if belongs_to_session && let Some(prompt) = user_prompt(&value) {
-            if first_user_prompt.is_none() {
+            if first_user_prompt.is_none() && !is_provider_banner(&prompt) {
                 first_user_prompt = Some(prompt.clone());
             }
             if prompt_preview.is_none() && !is_non_task_prompt(&prompt) {

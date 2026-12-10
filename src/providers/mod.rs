@@ -153,6 +153,10 @@ pub(crate) fn binary_on_path(binary: &str) -> bool {
 }
 
 pub(crate) fn is_non_task_prompt(message: &str) -> bool {
+    if is_provider_banner(message) {
+        return true;
+    }
+
     let message = message.trim_start();
 
     if matches!(
@@ -192,9 +196,23 @@ pub(crate) fn is_non_task_prompt(message: &str) -> bool {
     .any(|prefix| message.starts_with(prefix))
 }
 
+/// Provider startup/update notices can appear in a transcript as if they were
+/// user input. They are never useful session descriptions.
+pub(crate) fn is_provider_banner(message: &str) -> bool {
+    let normalized = message.trim().to_ascii_lowercase();
+    let normalized =
+        normalized.trim_start_matches(|character: char| !character.is_ascii_alphanumeric());
+
+    normalized.starts_with("codex: update available")
+        || normalized.starts_with("claude: update available")
+        || normalized.starts_with("update available!")
+        || normalized.starts_with("update available:")
+        || normalized.starts_with("a new version of codex is available")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SessionIdHint, get_provider, session_id_hint};
+    use super::{SessionIdHint, get_provider, is_non_task_prompt, session_id_hint};
 
     #[test]
     fn finds_the_claude_provider() {
@@ -224,5 +242,18 @@ mod tests {
             SessionIdHint::UuidV7
         );
         assert_eq!(session_id_hint("not-a-uuid"), SessionIdHint::Other);
+    }
+
+    #[test]
+    fn ignores_provider_update_banners() {
+        assert!(is_non_task_prompt(
+            "codex: Update available! 0.153.0 -> 0.164.0"
+        ));
+        assert!(is_non_task_prompt(
+            "✨ Update available! Install the latest version."
+        ));
+        assert!(!is_non_task_prompt(
+            "Update available dependencies in Cargo.toml"
+        ));
     }
 }

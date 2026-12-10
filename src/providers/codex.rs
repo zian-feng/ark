@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::{
     DiscoveredSession, HandoffContext, Provider, SessionIdHint, binary_on_path, is_non_task_prompt,
+    is_provider_banner,
 };
 
 pub struct CodexProvider;
@@ -300,7 +301,7 @@ fn read_session_metadata(path: &Path) -> Result<SessionMetadata> {
         }
 
         if let Some(message) = user_message(&value) {
-            if first_user_message.is_none() {
+            if first_user_message.is_none() && !is_provider_banner(&message) {
                 first_user_message = Some(message.clone());
             }
 
@@ -413,6 +414,26 @@ mod tests {
 
         assert_eq!(metadata.session_id.as_deref(), Some("session-1"));
         assert_eq!(metadata.cwd.as_deref(), Some(Path::new("/work/example")));
+        assert_eq!(metadata.preview.as_deref(), Some("Add rate limiting"));
+    }
+
+    #[test]
+    fn skips_update_banners_when_choosing_a_preview() {
+        let temporary_directory = tempfile::tempdir().unwrap();
+        let path = temporary_directory.path().join("session.jsonl");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"type":"event_msg","payload":{"type":"user_message","kind":"plain","message":"codex: Update available! 0.153.0 -> 0.164.0"}}"#,
+                "\n",
+                r#"{"type":"event_msg","payload":{"type":"user_message","kind":"plain","message":"Add rate limiting"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let metadata = read_session_metadata(&path).unwrap();
+
         assert_eq!(metadata.preview.as_deref(), Some("Add rate limiting"));
     }
 
