@@ -23,6 +23,24 @@ impl Provider for CodexProvider {
         "codex"
     }
 
+    fn missing_sessions(&self, ids: &mut std::collections::HashSet<String>) -> Result<()> {
+        let root = codex_sessions_dir()?;
+        let archive = root.with_file_name("archived_sessions");
+        let mut check = |stem: &str| {
+            // Match the same suffix as find_rollout_file, including IDs with hyphens.
+            if stem.starts_with("rollout-") {
+                for (i, _) in stem.match_indices('-') {
+                    ids.remove(&stem[i + 1..]);
+                }
+            }
+        };
+        super::discovery::scan_transcripts(&root, &mut check)?;
+        if archive.try_exists()? {
+            super::discovery::scan_transcripts(&archive, check)?;
+        }
+        Ok(())
+    }
+
     fn is_available(&self) -> bool {
         binary_on_path("codex")
     }

@@ -43,10 +43,14 @@ pub fn open_session(key: &str) -> Result<()> {
 
     let mut command = provider.resume_command(&target.session_id);
     command.current_dir(&target.cwd);
-    let exit_status = command
-        .status()
+    let mut child = command
+        .spawn()
         .with_context(|| format!("could not launch provider `{}`", provider.name()))?;
 
+    if let Err(error) = database.record_open(&target) {
+        eprintln!("Ark: could not record session activity: {error}");
+    }
+    let exit_status = child.wait()?;
     if !exit_status.success() {
         bail!(
             "provider `{}` exited with status {exit_status}",

@@ -91,6 +91,26 @@ enum Command {
     #[command(visible_alias = "ls")]
     List,
 
+    /// Remove unstarred sessions inactive for over 30 days by default.
+    Prune {
+        /// Override the inactivity threshold.
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        days: Option<u32>,
+        /// Check for missing transcripts regardless of age.
+        #[arg(long, conflicts_with = "days")]
+        missing: bool,
+        /// List candidates without removing anything.
+        #[arg(short, long)]
+        preview: bool,
+    },
+
+    /// Remove all unstarred sessions from Ark.
+    Purge {
+        /// List candidates without removing anything.
+        #[arg(short, long)]
+        preview: bool,
+    },
+
     /// Configure automatic saving after an interactive provider session ends.
     Auto {
         #[arg(value_enum)]
@@ -238,6 +258,24 @@ impl Cli {
             (Some(Command::List), None) => {
                 print_list()?;
             }
+            (
+                Some(Command::Prune {
+                    days,
+                    missing,
+                    preview,
+                }),
+                None,
+            ) => {
+                let policy = if missing {
+                    core::prune::Policy::Missing
+                } else {
+                    core::prune::Policy::Inactive(days.unwrap_or(30))
+                };
+                cleanup(policy, preview)?;
+            }
+            (Some(Command::Purge { preview }), None) => {
+                cleanup(core::prune::Policy::Purge, preview)?;
+            }
 
             (
                 Some(Command::Auto {
@@ -368,6 +406,51 @@ fn print_auto_status(config: &Config, show_setup_hint: bool) {
             ""
         }
     );
+}
+
+fn cleanup(policy: core::prune::Policy, preview: bool) -> Result<()> {
+    use std::io::Write;
+    let plan = core::prune::preview(policy)?;
+    for warning in &plan.skipped {
+        eprintln!("Skipped: {warning}");
+    }
+    let count = plan.rows.len();
+    if count > 0 {
+        let width = plan
+            .rows
+            .iter()
+            .map(|row| row.id.len())
+            .max()
+            .unwrap_or(0)
+            .max(16);
+        println!("{:<width$}  {:<10}  LAST ACTIVE", "ALIAS / ID", "PROVIDER");
+        let now = chrono::Utc::now();
+        for row in &plan.rows {
+            let age = match row.last_active().map(|date| (now - date).num_days()) {
+                Ok(0) => "today".to_owned(),
+                Ok(1) => "1 day ago".to_owned(),
+                Ok(n) => format!("{n} days ago"),
+                Err(_) => "unknown".to_owned(),
+            };
+            println!("{:<width$}  {:<10}  {age}", row.id, row.provider);
+        }
+    }
+    println!("{count} eligible · {} starred protected", plan.protected);
+    if preview || count == 0 {
+        println!("No sessions removed.");
+        return Ok(());
+    }
+    print!("Remove these {count} entries from Ark only? [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        let removed = plan.apply()?;
+        println!("Removed {removed} of {count} entries from Ark.");
+    } else {
+        println!("No sessions removed.");
+    }
+    Ok(())
 }
 
 fn print_list() -> Result<()> {

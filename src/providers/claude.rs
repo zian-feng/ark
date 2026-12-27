@@ -39,6 +39,12 @@ impl Provider for ClaudeProvider {
         find_session_in_projects(&root, session_id, self.name())
     }
 
+    fn missing_sessions(&self, ids: &mut std::collections::HashSet<String>) -> Result<()> {
+        super::discovery::scan_transcripts(&claude_data_dir()?.join("projects"), |stem| {
+            ids.remove(stem);
+        })
+    }
+
     fn find_recent_session(
         &self,
         cwd: &Path,

@@ -95,6 +95,55 @@ impl Fixture {
 }
 
 #[test]
+fn cleanup_previews_and_protects_stars() {
+    use std::{io::Write, process::Stdio};
+    let f = Fixture::new();
+    let path = f.home().join(".ark/ark.db");
+    let preview = |args: &[&str]| String::from_utf8(f.run(args).stdout).unwrap();
+    preview(&["prune", "-p"]);
+    assert!(!path.exists());
+    f.run(&["ls"]);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let old = (Utc::now() - Duration::days(40)).to_rfc3339();
+    let recent = (Utc::now() - Duration::days(16)).to_rfc3339();
+    db.execute_batch(&format!(
+        "INSERT INTO sessions(id,session_id,provider,cwd,starred,created_at,last_opened_at) VALUES
+        ('old','one','codex','/',0,'{old}',NULL),
+        ('keep','two','codex','/',1,'{old}',NULL),
+        ('opened','three','codex','/',0,'{old}','{recent}'),
+        ('four','four','claude','/',0,'{recent}',NULL);"
+    ))
+    .unwrap();
+    assert!(preview(&["prune", "-p"]).contains("1 eligible"));
+    assert!(preview(&["prune", "--days", "14", "--preview"]).contains("3 eligible"));
+    assert!(preview(&["purge"]).contains("No sessions removed"));
+    assert!(preview(&["purge", "-p"]).contains("3 eligible"));
+    assert!(preview(&["prune", "--missing", "-p"]).contains("0 eligible"));
+    let archive = f.home().join(".codex/archived_sessions");
+    fs::create_dir_all(&archive).unwrap();
+    fs::write(archive.join("rollout-test-three.jsonl"), "partial").unwrap();
+    f.rollout("one", Utc::now(), "");
+    fs::create_dir_all(f.home().join(".claude/projects")).unwrap();
+    let missing = preview(&["prune", "--missing", "-p"]);
+    assert!(missing.contains("four ") && missing.contains("1 eligible"));
+    for args in [vec!["prune", "--missing"], vec!["prune"], vec!["purge"]] {
+        let mut child = f
+            .command()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"yes\n").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("Removed 1 of 1")
+        );
+    }
+    assert_eq!(preview(&["_complete", "aliases"]), "keep\n");
+}
+
+#[test]
 fn codex_saves_after_a_long_session_even_with_an_incomplete_tail() {
     let f = Fixture::new();
     f.pre("codex", "100");

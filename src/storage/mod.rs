@@ -41,6 +41,22 @@ pub struct ResumeSession {
     pub cwd: PathBuf,
 }
 
+#[derive(Debug)]
+pub struct CleanupRow {
+    pub id: String,
+    pub session_id: String,
+    pub provider: String,
+    pub starred: bool,
+    created: String,
+    opened: Option<String>,
+}
+
+impl CleanupRow {
+    pub fn last_active(&self) -> Result<DateTime<Utc>> {
+        Ok(self.opened.as_ref().unwrap_or(&self.created).parse()?)
+    }
+}
+
 pub struct NewSession {
     pub id: String,
     pub session_id: String,
@@ -174,6 +190,63 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    pub fn record_open(&self, session: &ResumeSession) -> Result<()> {
+        self.connection.execute(
+            "UPDATE sessions SET last_opened_at = ?1 WHERE provider = ?2 AND session_id = ?3",
+            params![
+                Utc::now().to_rfc3339(),
+                session.provider,
+                session.session_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn cleanup_rows() -> Result<Vec<CleanupRow>> {
+        let path = Self::path_for_current_user()?;
+        if !path.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let connection =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let mut query = connection.prepare(
+            "SELECT id, session_id, provider, starred, created_at, last_opened_at
+             FROM sessions ORDER BY COALESCE(last_opened_at, created_at), id",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(CleanupRow {
+                id: row.get(0)?,
+                session_id: row.get(1)?,
+                provider: row.get(2)?,
+                starred: row.get(3)?,
+                created: row.get(4)?,
+                opened: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn remove_reviewed(&mut self, rows: &[CleanupRow]) -> Result<usize> {
+        let tx = self.connection.transaction()?;
+        let mut removed = 0;
+        // Another terminal may have starred, resumed or replaced a row during confirmation.
+        for row in rows {
+            removed += tx.execute(
+                "DELETE FROM sessions WHERE starred = 0 AND id = ?1 AND provider = ?2
+                 AND session_id = ?3 AND created_at = ?4 AND last_opened_at IS ?5",
+                params![
+                    row.id,
+                    row.provider,
+                    row.session_id,
+                    row.created,
+                    row.opened
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(removed)
     }
 
     pub fn remove_session(&self, key: &str) -> Result<()> {
@@ -357,6 +430,28 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{Database, MAX_DESCRIPTION_LENGTH, NewSession, SessionChanges};
+
+    #[test]
+    fn cleanup_protects_new_stars_and_resumes() -> anyhow::Result<()> {
+        let mut db = Database::open_at(":memory:")?;
+        db.connection.execute_batch(
+            "INSERT INTO sessions(id,session_id,provider,cwd,created_at)
+             VALUES ('a','one','codex','/','old'),('b','two','codex','/','old');",
+        )?;
+        let rows = [("a", "one"), ("b", "two")].map(|(id, sid)| super::CleanupRow {
+            id: id.into(),
+            session_id: sid.into(),
+            provider: "codex".into(),
+            created: "old".into(),
+            opened: None,
+            starred: false,
+        });
+        db.set_starred("a", true)?;
+        db.record_open(&db.get_resume_session("b")?)?;
+        assert_eq!(db.remove_reviewed(&rows)?, 0);
+        assert_eq!(db.list_sessions()?.len(), 2);
+        Ok(())
+    }
 
     #[test]
     fn opening_db_creates_session_table() -> anyhow::Result<()> {

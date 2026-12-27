@@ -58,7 +58,7 @@ _ark_complete_sessions() {
 
 _ark() {
   local -a command_names command_display
-  command_names=(add rm star unstar update fwd list ls auto init)
+  command_names=(add rm star unstar update fwd list ls auto init prune purge)
   command_display=(
     'add -- Add a provider session'
     'rm -- Remove a saved session'
@@ -70,6 +70,8 @@ _ark() {
     'ls -- List saved sessions'
     'auto -- Configure automatic saving'
     'init -- Print shell integration'
+    'prune -- Remove inactive or missing unstarred sessions'
+    'purge -- Remove all unstarred sessions'
   )
 
   if (( CURRENT == 2 )); then

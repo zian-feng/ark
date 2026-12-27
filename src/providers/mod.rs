@@ -3,6 +3,7 @@ mod codex;
 pub mod discovery;
 
 use std::{
+    collections::HashSet,
     env,
     path::{Path, PathBuf},
     process::Command,
@@ -37,6 +38,7 @@ pub struct HandoffContext {
 }
 
 pub trait Provider {
+    fn missing_sessions(&self, ids: &mut HashSet<String>) -> Result<()>;
     fn name(&self) -> &'static str;
     fn is_available(&self) -> bool;
     fn id_hint_priority(&self, hint: SessionIdHint) -> u8;

@@ -121,6 +121,32 @@ fn scan_files(
     Ok(result)
 }
 
+/// An incomplete inventory cannot establish that a transcript is missing.
+pub fn scan_transcripts(root: &Path, mut visit: impl FnMut(&str)) -> Result<()> {
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                anyhow::bail!("cannot verify linked path {}", entry.path().display());
+            }
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else {
+                let name = entry.file_name();
+                let name = name
+                    .to_str()
+                    .ok_or_else(|| anyhow::anyhow!("invalid filename"))?;
+                if let Some(stem) = name.strip_suffix(".jsonl") {
+                    visit(stem);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Read at most 1 MiB, ignoring an incomplete trailing JSON record. Old history
 /// and tool output beyond this budget cannot delay the shell prompt.
 pub fn records(path: &Path) -> Result<Vec<Value>> {
