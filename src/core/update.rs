@@ -1,6 +1,6 @@
 use crate::{
     providers,
-    slug::slugify,
+    slug::user_slugify,
     storage::{Database, SessionChanges},
 };
 
@@ -28,16 +28,7 @@ pub fn update_session(
     let mut database = Database::open()?;
     let target = database.get_resume_session(key)?;
 
-    let alias = match alias {
-        Some(alias) => {
-            let alias = slugify(alias);
-            if alias.is_empty() {
-                bail!("alias must contain at least one letter or number");
-            }
-            Some(alias)
-        }
-        None => None,
-    };
+    let alias = alias.map(user_slugify).transpose()?;
 
     let (provider, cwd) = match provider_name {
         Some(provider_name) => {

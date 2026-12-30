@@ -2,14 +2,30 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
-use crate::{
-    core,
-    storage::{MAX_DESCRIPTION_LENGTH, SessionSummary},
-};
+use crate::{core, storage::SessionSummary};
 
 struct Status {
     text: String,
     expires_at: Instant,
+}
+
+#[derive(Default)]
+pub struct Editor {
+    pub alias: String,
+    pub description: String,
+    pub on_description: bool,
+    pub replace: bool,
+    pub error: Option<String>,
+}
+
+impl Editor {
+    pub fn active(&mut self) -> &mut String {
+        if self.on_description {
+            &mut self.description
+        } else {
+            &mut self.alias
+        }
+    }
 }
 
 pub struct App {
@@ -17,8 +33,8 @@ pub struct App {
     pub query: String,
     pub searching: bool,
     pub details_open: bool,
-    pub editing_description: bool,
-    pub description_input: String,
+    pub editor: Option<Editor>,
+    pub delete_until: Option<Instant>,
     pub selected: usize,
     status: Option<Status>,
 }
@@ -30,17 +46,33 @@ impl App {
             query: String::new(),
             searching: false,
             details_open: false,
-            editing_description: false,
-            description_input: String::new(),
+            editor: None,
+            delete_until: None,
             selected: 0,
             status: None,
         })
     }
 
     pub fn refresh(&mut self) -> Result<()> {
-        self.sessions = core::list::list_sessions()?;
-        self.clamp_selection();
+        self.replace_sessions(core::list::list_sessions()?);
         Ok(())
+    }
+
+    fn replace_sessions(&mut self, sessions: Vec<SessionSummary>) {
+        let key = self
+            .selected_session()
+            .map(|s| (s.provider.clone(), s.session_id.clone()));
+        self.sessions = sessions;
+        // Starring changes the sort order. Keep the same session under the cursor.
+        if let Some(index) = self.visible_sessions().iter().position(|s| {
+            key.as_ref()
+                .is_some_and(|(p, id)| p == &s.provider && id == &s.session_id)
+        }) {
+            self.selected = index;
+        } else {
+            self.details_open = false;
+            self.clamp_selection();
+        }
     }
 
     pub fn visible_sessions(&self) -> Vec<&SessionSummary> {
@@ -112,40 +144,25 @@ impl App {
             .map(|status| status.text.as_str())
     }
 
-    pub fn begin_description_edit(&mut self) {
-        if let Some(session) = self.visible_sessions().get(self.selected) {
-            self.description_input = session.description.clone();
-            self.details_open = false;
-            self.editing_description = true;
+    pub fn begin_edit(&mut self) {
+        if let Some(s) = self.selected_session() {
+            self.editor = Some(Editor {
+                alias: if s.id == s.session_id {
+                    String::new()
+                } else {
+                    s.id.clone()
+                },
+                description: s.description.clone(),
+                replace: true,
+                ..Editor::default()
+            });
+            self.status = None;
         }
     }
 
-    pub fn cancel_description_edit(&mut self) {
-        self.description_input.clear();
-        self.editing_description = false;
-    }
-
-    pub fn finish_description_edit(&mut self) {
-        self.cancel_description_edit();
-    }
-
-    pub fn append_description_character(&mut self, character: char) {
-        if self.description_input.chars().count() >= MAX_DESCRIPTION_LENGTH {
-            self.set_error(format!(
-                "Description is limited to {MAX_DESCRIPTION_LENGTH} characters."
-            ));
-            return;
-        }
-
-        self.description_input.push(character);
-    }
-
-    pub fn remove_last_description_character(&mut self) {
-        self.description_input.pop();
-    }
-
-    pub fn clear_description_input(&mut self) {
-        self.description_input.clear();
+    pub fn confirming_delete(&self) -> bool {
+        self.delete_until
+            .is_some_and(|until| Instant::now() < until)
     }
 
     fn clamp_selection(&mut self) {
@@ -183,9 +200,8 @@ mod tests {
         assert!(!fuzzy_matches("fra", "auth refactor"));
     }
 
-    #[test]
-    fn selected_key_uses_the_filtered_session() {
-        let app = App {
+    fn sample_app() -> App {
+        App {
             sessions: vec![
                 SessionSummary {
                     starred: false,
@@ -207,12 +223,132 @@ mod tests {
             query: "dpl".to_owned(),
             searching: false,
             details_open: false,
-            editing_description: false,
-            description_input: String::new(),
+            editor: None,
+            delete_until: None,
             selected: 0,
             status: None,
-        };
+        }
+    }
 
+    #[test]
+    fn edit_replaces_prefill_and_escape_discards_both_fields() {
+        use crate::tui::input::{Action, handle_key};
+        use crossterm::event::{KeyCode::*, KeyEvent, KeyModifiers};
+        let mut app = sample_app();
+        app.sessions[1].description = "old".into();
+        for code in [Char('e'), Char('a'), Tab, Char('d'), Char('d')] {
+            handle_key(&mut app, code.into());
+        }
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!(editor.alias, "a");
+        assert_eq!(editor.description, "dd");
+        handle_key(&mut app, KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+        assert!(app.editor.as_ref().unwrap().description.is_empty());
+        assert!(matches!(
+            handle_key(&mut app, Enter.into()),
+            Action::SaveEdit
+        ));
+        handle_key(&mut app, Esc.into());
+        assert!(app.editor.is_none());
+        assert_eq!(app.selected_session().unwrap().description, "old");
+    }
+
+    #[test]
+    fn delete_requires_two_consecutive_presses_and_protects_stars() {
+        use crate::tui::input::{Action, handle_key};
+        use crossterm::event::KeyCode::*;
+        let mut app = sample_app();
+        let d = |app: &mut App| handle_key(app, Char('d').into());
+        assert!(matches!(d(&mut app), Action::None));
+        assert!(matches!(handle_key(&mut app, Esc.into()), Action::None));
+        assert!(matches!(d(&mut app), Action::None));
+        handle_key(&mut app, Up.into());
+        assert!(matches!(d(&mut app), Action::None));
+        app.delete_until = Some(std::time::Instant::now());
+        assert!(matches!(d(&mut app), Action::None));
+        assert!(matches!(d(&mut app), Action::Delete));
+        app.sessions[1].starred = true;
+        app.open_details();
+        assert!(matches!(d(&mut app), Action::None));
+        assert!(!app.confirming_delete());
+    }
+
+    #[test]
+    fn detail_preview_tracks_selection_and_terminal_width() {
+        use crate::tui::{input::handle_key, render::render};
+        use crossterm::event::KeyCode::*;
+        use ratatui::{Terminal, backend::TestBackend};
+
+        let draw = |app: &App, width| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 24)).unwrap();
+            terminal.draw(|frame| render(frame, app)).unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+        let mut app = sample_app();
+        app.clear_query();
+        handle_key(&mut app, Right.into());
+        let wide = draw(&app, 84);
+        assert!(wide.contains("auth-refactor") && wide.contains("deploy"));
+        assert!(wide.contains("Session ID: one"));
+        handle_key(&mut app, Down.into());
+        let moved = draw(&app, 84);
+        assert!(moved.contains("Session ID: two") && !moved.contains("Session ID: one"));
+        handle_key(&mut app, Char('e').into());
+        let editing = draw(&app, 84);
+        assert!(editing.contains("auth-refactor") && editing.contains("claude"));
+        assert!(editing.contains("Description  0/1000") && editing.contains("[Tab] switch"));
+        assert!(!editing.contains("Session ID: two"));
+        assert!(!draw(&app, 55).contains("auth-refactor"));
+        handle_key(&mut app, Esc.into());
+        let narrow = draw(&app, 55);
+        assert!(narrow.contains("Session ID: two") && !narrow.contains("auth-refactor"));
+        handle_key(&mut app, Up.into());
+        assert!(draw(&app, 55).contains("Session ID: one"));
+        handle_key(&mut app, Left.into());
+        let list = draw(&app, 84);
+        assert!(!list.contains("Session details"));
+        for hint in ["[s] star/unstar", "[e] edit", "[d] delete", "[q] quit"] {
+            assert!(list.contains(hint), "missing {hint}");
+        }
+        assert_eq!(app.selected_key().as_deref(), Some("auth-refactor"));
+        handle_key(&mut app, Char('e').into());
+        assert!(draw(&app, 84).contains("deploy"));
+        handle_key(&mut app, Esc.into());
+        assert!(!app.details_open);
+    }
+
+    #[test]
+    fn selected_key_uses_the_filtered_session() {
+        let app = sample_app();
         assert_eq!(app.selected_key().as_deref(), Some("deploy"));
+    }
+
+    #[test]
+    fn s_toggles_the_same_session_after_reordering() {
+        use crate::tui::input::{Action, handle_key};
+        use crossterm::event::KeyCode;
+
+        let mut app = sample_app();
+        app.clear_query();
+        app.move_selection(1);
+        let press = |app: &mut App, c| handle_key(app, KeyCode::Char(c).into());
+        assert!(
+            matches!(press(&mut app, 's'), Action::SetStarred { key, starred: true } if key == "deploy")
+        );
+        let mut reordered = app.sessions.clone();
+        reordered[1].starred = true;
+        reordered.swap(0, 1);
+        app.replace_sessions(reordered);
+        app.open_details();
+        assert!(
+            matches!(press(&mut app, 's'), Action::SetStarred { key, starred: false } if key == "deploy")
+        );
+        assert!(matches!(press(&mut app, 'u'), Action::None));
     }
 }

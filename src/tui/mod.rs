@@ -69,10 +69,17 @@ fn run_event_loop(terminal: &mut ArkTerminal) -> Result<Option<String>> {
             Action::None => {}
             Action::Quit => return Ok(None),
             Action::Resume(key) => return Ok(Some(key)),
-            Action::Star(key) => update_star(&mut app, &key, true),
-            Action::Unstar(key) => update_star(&mut app, &key, false),
-            Action::SaveDescription { key, description } => {
-                update_description(&mut app, &key, &description)
+            Action::SetStarred { key, starred } => update_star(&mut app, &key, starred),
+            Action::SaveEdit => save_edit(&mut app),
+            Action::Delete => {
+                if let Some(row) = app.selected_session() {
+                    let result = core::remove::remove_unstarred(row);
+                    app.refresh()?;
+                    match result {
+                        Ok(()) => app.set_status("Session removed."),
+                        Err(error) => app.set_error(error.to_string()),
+                    }
+                }
             }
         }
     }
@@ -85,14 +92,34 @@ fn update_star(app: &mut App, key: &str, starred: bool) {
     }
 }
 
-fn update_description(app: &mut App, key: &str, description: &str) {
-    match core::update::update_session(key, None, Some(description), None, None)
-        .and_then(|_| app.refresh())
-    {
+fn save_edit(app: &mut App) {
+    let (Some(row), Some(editor)) = (app.selected_session(), app.editor.as_ref()) else {
+        return;
+    };
+    let original = if row.id == row.session_id {
+        ""
+    } else {
+        &row.id
+    };
+    let alias = (editor.alias != original).then_some(editor.alias.as_str());
+    let description =
+        (editor.description != row.description).then_some(editor.description.as_str());
+    if alias.is_none() && description.is_none() {
+        app.editor = None;
+        return;
+    }
+    match core::update::update_session(&row.id, alias, description, None, None) {
         Ok(()) => {
-            app.finish_description_edit();
-            app.set_status("Description updated.");
+            app.editor = None;
+            match app.refresh() {
+                Ok(()) => app.set_status("Session updated."),
+                Err(error) => app.set_error(format!("Saved, refresh failed: {error}")),
+            }
         }
-        Err(error) => app.set_error(format!("Error: {error:#}")),
+        Err(error) => {
+            if let Some(editor) = &mut app.editor {
+                editor.error = Some(error.to_string());
+            }
+        }
     }
 }

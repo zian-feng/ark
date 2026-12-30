@@ -6,9 +6,9 @@ pub enum Action {
     None,
     Quit,
     Resume(String),
-    Star(String),
-    Unstar(String),
-    SaveDescription { key: String, description: String },
+    SetStarred { key: String, starred: bool },
+    SaveEdit,
+    Delete,
 }
 
 pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
@@ -16,19 +16,44 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
         return Action::Quit;
     }
 
-    if app.editing_description {
-        return handle_description_key(app, key);
+    if let Some(editor) = &mut app.editor {
+        if key.code == KeyCode::Esc {
+            app.editor = None;
+            return Action::None;
+        }
+        return handle_edit_key(editor, key);
     }
-
-    if app.details_open {
-        return handle_details_key(app, key);
-    }
-
     if app.searching {
         return handle_search_key(app, key);
     }
-
+    let confirming = app.confirming_delete();
+    app.delete_until = None;
     match key.code {
+        KeyCode::Esc if confirming => return Action::None,
+        KeyCode::Char('d') if key.modifiers.is_empty() => {
+            if let Some(session) = app.selected_session() {
+                if session.starred {
+                    app.set_error("Starred. Press [s] to unstar before deleting.");
+                } else if confirming {
+                    return Action::Delete;
+                } else {
+                    app.delete_until =
+                        Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                }
+            }
+            return Action::None;
+        }
+        KeyCode::Char('e') => {
+            app.begin_edit();
+            return Action::None;
+        }
+        _ => {}
+    }
+    match key.code {
+        KeyCode::Left | KeyCode::Esc if app.details_open => {
+            app.close_details();
+            Action::None
+        }
         KeyCode::Up | KeyCode::Char('k') => {
             app.move_selection(-1);
             Action::None
@@ -38,17 +63,12 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
             Action::None
         }
         KeyCode::Enter => app.selected_key().map_or(Action::None, Action::Resume),
-        KeyCode::Char('s') => app.selected_key().map_or(Action::None, Action::Star),
-        KeyCode::Char('u') => app.selected_key().map_or(Action::None, Action::Unstar),
-        KeyCode::Char('d') => {
-            app.begin_description_edit();
-            Action::None
-        }
+        KeyCode::Char('s') => toggle_star(app),
         KeyCode::Right => {
             app.open_details();
             Action::None
         }
-        KeyCode::Char('/') => {
+        KeyCode::Char('/') if !app.details_open => {
             app.searching = true;
             Action::None
         }
@@ -57,47 +77,40 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> Action {
     }
 }
 
-fn handle_details_key(app: &mut App, key: KeyEvent) -> Action {
-    match key.code {
-        KeyCode::Left | KeyCode::Esc => {
-            app.close_details();
-            Action::None
-        }
-        KeyCode::Enter => app.selected_key().map_or(Action::None, Action::Resume),
-        KeyCode::Char('s') => app.selected_key().map_or(Action::None, Action::Star),
-        KeyCode::Char('u') => app.selected_key().map_or(Action::None, Action::Unstar),
-        KeyCode::Char('d') => {
-            app.begin_description_edit();
-            Action::None
-        }
-        KeyCode::Char('q') => Action::Quit,
-        _ => Action::None,
-    }
+fn toggle_star(app: &App) -> Action {
+    app.selected_session()
+        .map_or(Action::None, |session| Action::SetStarred {
+            key: session.id.clone(),
+            starred: !session.starred,
+        })
 }
 
-fn handle_description_key(app: &mut App, key: KeyEvent) -> Action {
+fn handle_edit_key(editor: &mut super::app::Editor, key: KeyEvent) -> Action {
     match key.code {
-        KeyCode::Esc => app.cancel_description_edit(),
-        KeyCode::Enter => {
-            if let Some(key) = app.selected_key() {
-                return Action::SaveDescription {
-                    key,
-                    description: app.description_input.clone(),
-                };
-            }
+        KeyCode::Enter => return Action::SaveEdit,
+        KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+            editor.on_description = !editor.on_description;
+            editor.replace = true;
         }
-        KeyCode::Backspace => app.remove_last_description_character(),
+        KeyCode::Backspace => {
+            editor.active().pop();
+            editor.replace = false;
+        }
+        KeyCode::Right | KeyCode::End => editor.replace = false,
         KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.clear_description_input()
+            editor.active().clear();
+            editor.replace = false;
         }
-        KeyCode::Char(character)
-            if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-        {
-            app.append_description_character(character);
+        KeyCode::Char(c) if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT => {
+            if editor.replace {
+                editor.active().clear();
+            }
+            editor.replace = false;
+            editor.active().push(c);
         }
-        _ => {}
+        _ => return Action::None,
     }
-
+    editor.error = None;
     Action::None
 }
 

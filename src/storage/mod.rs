@@ -249,6 +249,17 @@ impl Database {
         Ok(removed)
     }
 
+    pub fn remove_unstarred(&self, row: &SessionSummary) -> Result<()> {
+        let changed = self.connection.execute(
+            "DELETE FROM sessions WHERE id = ?1 AND provider = ?2 AND session_id = ?3 AND starred = 0",
+            params![row.id, row.provider, row.session_id],
+        )?;
+        if changed == 0 {
+            anyhow::bail!("Session changed or starred. Nothing removed.");
+        }
+        Ok(())
+    }
+
     pub fn remove_session(&self, key: &str) -> Result<()> {
         let deleted_rows = self.connection.execute(
             r#"
@@ -446,7 +457,13 @@ mod tests {
             opened: None,
             starred: false,
         });
+        let selected = db
+            .list_sessions()?
+            .into_iter()
+            .find(|row| row.id == "a")
+            .unwrap();
         db.set_starred("a", true)?;
+        assert!(db.remove_unstarred(&selected).is_err());
         db.record_open(&db.get_resume_session("b")?)?;
         assert_eq!(db.remove_reviewed(&rows)?, 0);
         assert_eq!(db.list_sessions()?.len(), 2);
