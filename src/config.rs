@@ -12,6 +12,7 @@ pub struct Config {
     pub auto_mode: bool,
     #[serde(default)]
     pub auto_silent: bool,
+    pub show_search_counts: Option<bool>,
 }
 
 impl Config {
@@ -71,12 +72,14 @@ mod tests {
         let config = Config {
             auto_mode: true,
             auto_silent: true,
+            show_search_counts: Some(false),
         };
         config.save_at(&path)?;
         let loaded = Config::load_at(&path)?;
 
         assert!(loaded.auto_mode);
         assert!(loaded.auto_silent);
+        assert_eq!(loaded.show_search_counts, Some(false));
         Ok(())
     }
 }

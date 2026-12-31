@@ -1,8 +1,11 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{core, storage::SessionSummary};
+
+const MAX_QUERY_LENGTH: usize = 256;
 
 struct Status {
     text: String,
@@ -19,6 +22,32 @@ pub struct Editor {
 }
 
 impl Editor {
+    pub fn insert(&mut self, text: &str) {
+        use crate::{
+            slug::{MAX_USER_ALIAS_LENGTH, slugify},
+            storage::MAX_DESCRIPTION_LENGTH,
+        };
+        let mut next = if self.replace {
+            String::new()
+        } else {
+            self.active().clone()
+        };
+        next.push_str(text);
+        if self.on_description && next.chars().count() > MAX_DESCRIPTION_LENGTH {
+            self.error = Some(format!(
+                "Description exceeds {MAX_DESCRIPTION_LENGTH} characters."
+            ));
+            return;
+        }
+        if !self.on_description && slugify(&next).len() > MAX_USER_ALIAS_LENGTH {
+            self.error = Some(format!("Alias exceeds {MAX_USER_ALIAS_LENGTH} characters."));
+            return;
+        }
+        *self.active() = next;
+        self.replace = false;
+        self.error = None;
+    }
+
     pub fn active(&mut self) -> &mut String {
         if self.on_description {
             &mut self.description
@@ -31,6 +60,8 @@ impl Editor {
 pub struct App {
     sessions: Vec<SessionSummary>,
     pub query: String,
+    pub cursor: usize,
+    pub show_counts: bool,
     pub searching: bool,
     pub details_open: bool,
     pub editor: Option<Editor>,
@@ -44,6 +75,10 @@ impl App {
         Ok(Self {
             sessions: core::list::list_sessions()?,
             query: String::new(),
+            cursor: 0,
+            show_counts: crate::config::Config::load()?
+                .show_search_counts
+                .unwrap_or(true),
             searching: false,
             details_open: false,
             editor: None,
@@ -75,11 +110,16 @@ impl App {
         }
     }
 
+    pub fn results(&self) -> Vec<super::search::Hit<'_>> {
+        super::search::results(&self.sessions, &self.query)
+    }
+
+    pub fn total(&self) -> usize {
+        self.sessions.len()
+    }
+
     pub fn visible_sessions(&self) -> Vec<&SessionSummary> {
-        self.sessions
-            .iter()
-            .filter(|session| fuzzy_matches(&self.query, &searchable_text(session)))
-            .collect()
+        self.results().into_iter().map(|hit| hit.session).collect()
     }
 
     pub fn selected_key(&self) -> Option<String> {
@@ -100,18 +140,61 @@ impl App {
         self.selected = (self.selected as isize + amount).clamp(0, length as isize - 1) as usize;
     }
 
-    pub fn append_query(&mut self, character: char) {
-        self.query.push(character);
+    pub fn append_query(&mut self, chars: impl Iterator<Item = char>) {
+        let remaining = MAX_QUERY_LENGTH.saturating_sub(self.query.chars().count());
+        let text: String = chars.take(remaining).collect();
+        if text.is_empty() {
+            return;
+        }
+        self.query.insert_str(self.cursor, &text);
+        self.cursor += text.len();
+        self.cursor = self
+            .query
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .find(|&i| i >= self.cursor)
+            .unwrap_or(self.query.len());
         self.selected = 0;
     }
 
-    pub fn remove_last_query_character(&mut self) {
-        self.query.pop();
-        self.selected = 0;
+    pub fn move_cursor(&mut self, forward: bool, word: bool) {
+        fn distance<'a>(parts: impl Iterator<Item = &'a str>, word: bool) -> usize {
+            let mut distance = 0;
+            let mut inside = false;
+            for part in parts {
+                let alphanumeric = part.chars().any(char::is_alphanumeric);
+                if inside && !alphanumeric {
+                    break;
+                }
+                distance += part.len();
+                if !word {
+                    break;
+                }
+                inside = alphanumeric;
+            }
+            distance
+        }
+        if forward {
+            self.cursor += distance(self.query[self.cursor..].graphemes(true), word);
+        } else {
+            self.cursor -= distance(self.query[..self.cursor].graphemes(true).rev(), word);
+        }
+    }
+
+    pub fn delete_query(&mut self, forward: bool, word: bool) {
+        let old = self.cursor;
+        self.move_cursor(forward, word);
+        if old != self.cursor {
+            let start = old.min(self.cursor);
+            self.query.replace_range(start..old.max(self.cursor), "");
+            self.cursor = start;
+            self.selected = 0;
+        }
     }
 
     pub fn clear_query(&mut self) {
         self.query.clear();
+        self.cursor = 0;
         self.selected = 0;
     }
 
@@ -171,34 +254,10 @@ impl App {
     }
 }
 
-fn searchable_text(session: &SessionSummary) -> String {
-    format!(
-        "{} {} {} {}",
-        session.id, session.session_id, session.provider, session.description
-    )
-}
-
-fn fuzzy_matches(query: &str, candidate: &str) -> bool {
-    let candidate = candidate.to_lowercase();
-    let mut candidate = candidate.chars();
-
-    query
-        .to_lowercase()
-        .chars()
-        .all(|query_character| candidate.any(|character| character == query_character))
-}
-
 #[cfg(test)]
 mod tests {
+    use super::App;
     use crate::storage::SessionSummary;
-
-    use super::{App, fuzzy_matches};
-
-    #[test]
-    fn fuzzy_match_accepts_characters_in_order() {
-        assert!(fuzzy_matches("arf", "auth refactor"));
-        assert!(!fuzzy_matches("fra", "auth refactor"));
-    }
 
     fn sample_app() -> App {
         App {
@@ -221,6 +280,8 @@ mod tests {
                 },
             ],
             query: "dpl".to_owned(),
+            cursor: 3,
+            show_counts: true,
             searching: false,
             details_open: false,
             editor: None,
@@ -228,6 +289,139 @@ mod tests {
             selected: 0,
             status: None,
         }
+    }
+
+    #[test]
+    fn ranked_terms_are_independent_and_stable() {
+        let mut app = sample_app();
+        app.sessions[0].starred = true;
+        app.sessions[0].description = "Deploy changes".into();
+        let ids = |query| {
+            super::super::search::results(&app.sessions, query)
+                .into_iter()
+                .map(|h| h.session.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("deploy"), ["deploy", "auth-refactor"]);
+        assert_eq!(ids("CLAUDE dpl"), ["deploy"]);
+        assert_eq!(ids("dpl claude"), ids("claude dpl"));
+        assert_eq!(ids("two"), ["deploy"]);
+        assert!(ids("refactorcodex").is_empty());
+        assert_eq!(ids(""), ["auth-refactor", "deploy"]);
+    }
+
+    #[test]
+    fn resume_tab_and_escape_have_distinct_effects() {
+        use crate::tui::input::{Action, handle_key};
+        use crossterm::event::KeyCode::*;
+        let mut app = sample_app();
+        app.open_details();
+        handle_key(&mut app, Char('/').into());
+        assert!(matches!(handle_key(&mut app,Enter.into()),Action::Resume(id) if id=="deploy"));
+        handle_key(&mut app, Char('z').into());
+        assert!(matches!(handle_key(&mut app, Enter.into()), Action::None));
+        assert!(app.searching);
+        handle_key(&mut app, Tab.into());
+        assert!(!app.searching && !app.query.is_empty());
+        handle_key(&mut app, Esc.into());
+        assert!(app.query.is_empty() && app.details_open);
+        handle_key(&mut app, Esc.into());
+        assert!(!app.details_open);
+        assert!(matches!(handle_key(&mut app, Esc.into()), Action::Quit));
+    }
+
+    #[test]
+    fn edit_search_at_grapheme_and_word_boundaries() {
+        use crate::tui::input::{handle_event, handle_key};
+        use crossterm::event::{Event, KeyCode::*, KeyEvent, KeyModifiers};
+        let mut app = sample_app();
+        app.searching = true;
+        app.clear_query();
+        app.append_query("ark-dev 世界".chars());
+        handle_key(&mut app, KeyEvent::new(Left, KeyModifiers::ALT));
+        assert_eq!(&app.query[..app.cursor], "ark-dev ");
+        handle_key(&mut app, KeyEvent::new(Char('b'), KeyModifiers::ALT));
+        assert_eq!(&app.query[..app.cursor], "ark-");
+        handle_event(&mut app, Event::Paste("👩‍💻".into()));
+        handle_key(&mut app, Backspace.into());
+        assert_eq!(app.query, "ark-dev 世界");
+        handle_key(&mut app, KeyEvent::new(Right, KeyModifiers::CONTROL));
+        handle_key(&mut app, KeyEvent::new(Char('w'), KeyModifiers::CONTROL));
+        assert_eq!(app.query, "ark- 世界");
+        handle_key(&mut app, Home.into());
+        handle_key(&mut app, Delete.into());
+        assert_eq!(app.query, "rk- 世界");
+        handle_key(&mut app, KeyEvent::new(Char('u'), KeyModifiers::CONTROL));
+        assert!(app.query.is_empty() && app.searching);
+    }
+
+    #[test]
+    fn paste_is_one_edit_and_never_runs_commands() {
+        use crate::tui::input::{Action, handle_event};
+        use crossterm::event::Event;
+        let mut app = sample_app();
+        let paste = |app: &mut App, text: &str| {
+            assert!(matches!(
+                handle_event(app, Event::Paste(text.into())),
+                Action::None
+            ));
+        };
+        paste(&mut app, "ddqs");
+        assert!(!app.confirming_delete());
+        app.begin_edit();
+        paste(&mut app, "Fix login\r\ndd");
+        let editor = app.editor.as_mut().unwrap();
+        assert_eq!(editor.alias, "Fix login dd");
+        editor.on_description = true;
+        editor.replace = true;
+        paste(&mut app, "Fix login\ndd\t你好🙂\r\n");
+        paste(&mut app, " more");
+        assert_eq!(
+            app.editor.as_ref().unwrap().description,
+            "Fix login dd 你好🙂 more"
+        );
+        app.editor = None;
+        app.clear_query();
+        app.searching = true;
+        app.selected = 1;
+        paste(&mut app, "deploy\n");
+        assert!(app.searching);
+        assert_eq!(app.query, "deploy");
+        assert_eq!(app.selected_key().as_deref(), Some("deploy"));
+    }
+
+    #[test]
+    fn search_silently_truncates_paste_and_typing_at_256_characters() {
+        use crate::tui::input::handle_event;
+        use crossterm::event::{Event, KeyCode};
+        let mut app = sample_app();
+        app.searching = true;
+        handle_event(&mut app, Event::Paste("界".repeat(300)));
+        assert_eq!(app.query, format!("dpl{}", "界".repeat(253)));
+        handle_event(&mut app, Event::Key(KeyCode::Char('x').into()));
+        assert_eq!(app.query.chars().count(), 256);
+        app.delete_query(false, false);
+        handle_event(&mut app, Event::Paste("🙂dd".into()));
+        assert!(app.query.ends_with('🙂'));
+        assert_eq!(app.query.chars().count(), 256);
+        assert!(app.status().is_none());
+    }
+
+    #[test]
+    fn oversized_paste_preserves_text_and_selection() {
+        let mut app = sample_app();
+        app.begin_edit();
+        let editor = app.editor.as_mut().unwrap();
+        editor.insert(&"a".repeat(65));
+        assert!(editor.error.is_some() && editor.replace);
+        assert_eq!(editor.alias, "deploy");
+        editor.insert(&"a".repeat(64));
+        assert!(editor.error.is_none());
+        editor.on_description = true;
+        editor.insert(&"界".repeat(1000));
+        editor.insert("dd");
+        assert!(editor.error.is_some());
+        assert_eq!(editor.description, "界".repeat(1000));
     }
 
     #[test]
@@ -274,6 +468,43 @@ mod tests {
     }
 
     #[test]
+    fn search_focus_highlights_border_and_scrolls_to_cursor() {
+        use crate::tui::{input::handle_key, render::render};
+        use crossterm::event::KeyCode::{Char, Tab};
+        use ratatui::{Terminal, backend::TestBackend, style::Color};
+
+        let mut app = sample_app();
+        let mut terminal = Terminal::new(TestBackend::new(55, 24)).unwrap();
+        handle_key(&mut app, Char('/').into());
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        assert_eq!(terminal.backend().buffer()[(0, 0)].fg, Color::Cyan);
+        assert_eq!(terminal.get_cursor_position().unwrap().x, 4);
+        let buffer = terminal.backend().buffer();
+        assert_eq!(buffer[(5, 4)].fg, Color::Cyan);
+        assert_ne!(buffer[(6, 4)].fg, Color::Cyan);
+        let title = |terminal: &Terminal<TestBackend>| {
+            terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        assert!(title(&terminal).contains("1 of 2"));
+        app.show_counts = false;
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        assert!(!title(&terminal).contains("1 of 2"));
+        app.append_query("x".repeat(80).chars().chain(['z']));
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        assert_eq!(terminal.get_cursor_position().unwrap().x, 53);
+        assert_eq!(terminal.backend().buffer()[(52, 1)].symbol(), "z");
+        handle_key(&mut app, Tab.into());
+        terminal.draw(|frame| render(frame, &app)).unwrap();
+        assert_ne!(terminal.backend().buffer()[(0, 0)].fg, Color::Cyan);
+    }
+
+    #[test]
     fn detail_preview_tracks_selection_and_terminal_width() {
         use crate::tui::{input::handle_key, render::render};
         use crossterm::event::KeyCode::*;
@@ -296,15 +527,40 @@ mod tests {
         let wide = draw(&app, 84);
         assert!(wide.contains("auth-refactor") && wide.contains("deploy"));
         assert!(wide.contains("Session ID: one"));
+        assert!(wide.contains("[/] search"));
+        handle_key(&mut app, Char('/').into());
+        handle_key(&mut app, Char('e').into());
+        handle_key(&mut app, Down.into());
+        assert!(app.searching && app.query == "e");
+        assert!(draw(&app, 84).contains("Session ID: two"));
+        handle_key(&mut app, Up.into());
+        assert!(draw(&app, 84).contains("Session ID: one"));
+        handle_key(&mut app, Char('p').into());
+        handle_key(&mut app, Char('l').into());
+        for width in [55, 84] {
+            let filtered = draw(&app, width);
+            assert!(filtered.contains("Search (typing)") && filtered.contains("Session ID: two"));
+        }
+        handle_key(&mut app, Tab.into());
+        assert!(!app.searching && app.details_open);
+        assert_eq!(app.selected_key().as_deref(), Some("deploy"));
+        handle_key(&mut app, Char('/').into());
+        handle_key(&mut app, Char('z').into());
+        assert!(draw(&app, 55).contains("No matching sessions."));
+        handle_key(&mut app, Esc.into());
+        assert!(app.details_open && !app.searching && app.query.is_empty());
         handle_key(&mut app, Down.into());
         let moved = draw(&app, 84);
         assert!(moved.contains("Session ID: two") && !moved.contains("Session ID: one"));
         handle_key(&mut app, Char('e').into());
         let editing = draw(&app, 84);
         assert!(editing.contains("auth-refactor") && editing.contains("claude"));
-        assert!(editing.contains("Description  0/1000") && editing.contains("[Tab] switch"));
+        assert!(editing.contains("Description  0/1000") && editing.contains("[tab] switch"));
         assert!(!editing.contains("Session ID: two"));
         assert!(!draw(&app, 55).contains("auth-refactor"));
+        handle_key(&mut app, Esc.into());
+        handle_key(&mut app, Char('d').into());
+        assert!(draw(&app, 55).contains("Delete deploy?  [d] confirm  [esc] cancel"));
         handle_key(&mut app, Esc.into());
         let narrow = draw(&app, 55);
         assert!(narrow.contains("Session ID: two") && !narrow.contains("auth-refactor"));

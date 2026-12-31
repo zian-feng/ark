@@ -1,12 +1,15 @@
 mod app;
 mod input;
 mod render;
+mod search;
 
 use std::{io, time::Duration};
 
 use anyhow::{Context, Result};
 use crossterm::{
-    event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind},
+    event::{
+        self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    },
     execute,
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
@@ -28,8 +31,13 @@ pub fn run() -> Result<Option<String>> {
 fn setup_terminal() -> Result<ArkTerminal> {
     enable_raw_mode().context("could not enable terminal raw mode")?;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)
-        .context("could not enter Ark's interactive screen")?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )
+    .context("could not enter Ark's interactive screen")?;
 
     let mut terminal = Terminal::new(CrosstermBackend::new(stdout))?;
     terminal.hide_cursor()?;
@@ -40,6 +48,7 @@ fn restore_terminal(terminal: &mut ArkTerminal) -> Result<()> {
     disable_raw_mode().context("could not restore terminal mode")?;
     execute!(
         terminal.backend_mut(),
+        DisableBracketedPaste,
         LeaveAlternateScreen,
         DisableMouseCapture
     )
@@ -58,14 +67,7 @@ fn run_event_loop(terminal: &mut ArkTerminal) -> Result<Option<String>> {
             continue;
         }
 
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        match input::handle_key(&mut app, key) {
+        match input::handle_event(&mut app, event::read()?) {
             Action::None => {}
             Action::Quit => return Ok(None),
             Action::Resume(key) => return Ok(Some(key)),

@@ -8,7 +8,32 @@ use ratatui::{
 
 use crate::storage::MAX_DESCRIPTION_LENGTH;
 
-use super::app::App;
+use super::{app::App, search::Hit};
+use unicode_segmentation::UnicodeSegmentation;
+
+fn marked<'a>(text: &'a str, marks: &[usize], base: Style) -> Vec<Span<'a>> {
+    if marks.is_empty() {
+        return vec![Span::styled(text, base)];
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (i, g) in text.grapheme_indices(true) {
+        if marks.iter().any(|m| (i..i + g.len()).contains(m)) {
+            if i > start {
+                spans.push(Span::styled(&text[start..i], base));
+            }
+            spans.push(Span::styled(
+                g,
+                base.fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ));
+            start = i + g.len();
+        }
+    }
+    if start < text.len() {
+        spans.push(Span::styled(&text[start..], base));
+    }
+    spans
+}
 
 const ALIAS_DISPLAY_LENGTH: usize = 25;
 // Borders, selection indicator, star, alias, gap and provider.
@@ -18,37 +43,53 @@ const MIN_DETAILS_WIDTH: u16 = 28;
 pub fn render(frame: &mut Frame, app: &App) {
     let panel_open = app.details_open || app.editor.is_some();
     let footer_height = if frame.area().width < 100 { 3 } else { 2 };
-    if panel_open
+    let single_panel = panel_open
         && (frame.area().width < LIST_WIDTH + MIN_DETAILS_WIDTH
-            || (app.editor.is_some() && frame.area().height < 14))
-    {
-        let areas = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(3), Constraint::Length(footer_height)])
-            .split(frame.area());
-        render_panel(frame, areas[0], app);
-        render_footer(frame, areas[1], app);
-        return;
-    }
+            || (app.editor.is_some() && frame.area().height < 14));
+    let search_height =
+        if single_panel && !app.searching && (app.editor.is_some() || app.query.is_empty()) {
+            0
+        } else {
+            3
+        };
 
     let areas = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3),
+            Constraint::Length(search_height),
             Constraint::Min(3),
             Constraint::Length(footer_height),
         ])
         .split(frame.area());
 
-    let search_label = if app.searching {
-        "Search (typing)"
+    let block = if app.searching {
+        let focus = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        Block::bordered()
+            .border_style(focus)
+            .title(Span::styled(" Search (typing) ", focus))
     } else {
-        "[/] Search"
+        Block::bordered().title("[/] Search")
     };
-    let input = app.query.as_str();
-    let search =
-        Paragraph::new(input).block(Block::default().borders(Borders::ALL).title(search_label));
+    let inner = block.inner(areas[0]);
+    let input = Line::from(app.query.as_str());
+    let width = Line::from(&app.query[..app.cursor]).width() as u16;
+    let mut search = Paragraph::new(input).block(block);
+    if app.searching && !inner.is_empty() {
+        let cursor = width.min(inner.width - 1);
+        search = search.scroll((0, width - cursor));
+        frame.set_cursor_position((inner.x + cursor, inner.y));
+    }
     frame.render_widget(search, areas[0]);
+
+    let sessions = app.results();
+    let selected = sessions.get(app.selected);
+    if single_panel {
+        render_panel(frame, areas[1], app, selected);
+        render_footer(frame, areas[2], app);
+        return;
+    }
 
     let list_area = if panel_open {
         let [list, details] = Layout::horizontal([
@@ -56,16 +97,16 @@ pub fn render(frame: &mut Frame, app: &App) {
             Constraint::Min(MIN_DETAILS_WIDTH),
         ])
         .areas(areas[1]);
-        render_panel(frame, details, app);
+        render_panel(frame, details, app, selected);
         list
     } else {
         areas[1]
     };
 
-    let sessions = app.visible_sessions();
     let items = sessions
         .iter()
-        .map(|session| {
+        .map(|hit| {
+            let session = hit.session;
             let marker = if session.starred { "★" } else { " " };
             let alias = if session.id == session.session_id {
                 "—"
@@ -73,23 +114,48 @@ pub fn render(frame: &mut Frame, app: &App) {
                 &session.id
             };
             let alias = truncate(alias, ALIAS_DISPLAY_LENGTH);
-            let mut spans = vec![
-                Span::styled(format!("{marker} "), Style::default().fg(Color::Yellow)),
-                Span::styled(
-                    format!("{alias:<ALIAS_DISPLAY_LENGTH$}"),
-                    Style::default().add_modifier(Modifier::BOLD),
-                ),
-                Span::raw(format!("  {:<8}", session.provider)),
-            ];
+            let mut spans = vec![Span::styled(
+                format!("{marker} "),
+                Style::default().fg(Color::Yellow),
+            )];
+            let bold = Style::default().add_modifier(Modifier::BOLD);
+            spans.extend(
+                marked(&alias, &hit.marks[0], bold)
+                    .into_iter()
+                    .map(|s| Span::styled(s.content.into_owned(), s.style)),
+            );
+            spans.push(Span::raw(
+                " ".repeat(ALIAS_DISPLAY_LENGTH + 2 - alias.chars().count()),
+            ));
+            spans.extend(marked(&session.provider, &hit.marks[2], Style::default()));
             if !panel_open {
-                spans.push(Span::raw("  "));
-                spans.push(Span::raw(session.description.as_str()));
+                spans.push(Span::raw(
+                    " ".repeat(10usize.saturating_sub(session.provider.len())),
+                ));
+                spans.extend(marked(
+                    &session.description,
+                    &hit.marks[3],
+                    Style::default(),
+                ));
             }
             ListItem::new(Line::from(spans))
         })
         .collect::<Vec<_>>();
 
-    let title = format!("Ark sessions ({})", sessions.len());
+    let title = if app.show_counts && !app.query.trim().is_empty() {
+        format!("Ark sessions ({} of {})", sessions.len(), app.total())
+    } else {
+        format!("Ark sessions ({})", sessions.len())
+    };
+    if sessions.is_empty() && !app.query.trim().is_empty() {
+        frame.render_widget(
+            Paragraph::new("No matching sessions.\n[esc] clear search")
+                .block(Block::bordered().title(title)),
+            list_area,
+        );
+        render_footer(frame, areas[2], app);
+        return;
+    }
     let list = List::new(items)
         .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(Style::default().bg(Color::DarkGray))
@@ -103,15 +169,26 @@ pub fn render(frame: &mut Frame, app: &App) {
     render_footer(frame, areas[2], app);
 }
 
-fn render_panel(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
+fn render_panel(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    app: &App,
+    selected: Option<&Hit<'_>>,
+) {
     if let Some(editor) = &app.editor {
         render_editor(frame, area, editor);
         return;
     }
-    let Some(session) = app.selected_session() else {
+    let Some(hit) = selected else {
+        frame.render_widget(
+            Paragraph::new("No matching sessions.")
+                .block(Block::bordered().title("Session details")),
+            area,
+        );
         return;
     };
 
+    let session = hit.session;
     let alias = if session.id == session.session_id {
         "—"
     } else {
@@ -122,16 +199,20 @@ fn render_panel(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     } else {
         session.description.as_str()
     };
-    let details = format!(
-        "Alias: {alias}\n\
-         Session ID: {}\n\
-         Provider: {}\n\
-         Directory: {}\n\n\
-         Description:\n{description}",
-        session.session_id,
-        session.provider,
-        session.cwd.display(),
-    );
+    let field = |label: &'static str, text, index: usize| {
+        let mut spans = vec![Span::raw(label)];
+        spans.extend(marked(text, &hit.marks[index], Style::default()));
+        Line::from(spans)
+    };
+    let details = vec![
+        field("Alias: ", alias, 0),
+        field("Session ID: ", &session.session_id, 1),
+        field("Provider: ", &session.provider, 2),
+        Line::from(format!("Directory: {}", session.cwd.display())),
+        Line::default(),
+        Line::from("Description:"),
+        field("", description, 3),
+    ];
     frame.render_widget(
         Paragraph::new(details)
             .block(
@@ -193,7 +274,7 @@ fn render_editor(frame: &mut Frame, area: ratatui::layout::Rect, editor: &super:
 fn render_footer(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
     if app.editor.is_some() {
         frame.render_widget(
-            Paragraph::new("[Tab] switch  [↵] save  [Esc] cancel  [Ctrl+U] clear  [→] append")
+            Paragraph::new("[tab] switch  [↵] save  [esc] cancel  [Ctrl+U] clear  [→] append")
                 .wrap(Wrap { trim: true }),
             area,
         );
@@ -205,7 +286,7 @@ fn render_footer(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
             (area.width as usize).saturating_sub(38).max(1),
         );
         frame.render_widget(
-            Paragraph::new(format!("[d] confirm  [Esc] cancel  Delete {id}?"))
+            Paragraph::new(format!("Delete {id}?  [d] confirm  [esc] cancel"))
                 .style(Style::default().fg(Color::Red))
                 .wrap(Wrap { trim: true }),
             area,
@@ -213,13 +294,16 @@ fn render_footer(frame: &mut Frame, area: ratatui::layout::Rect, app: &App) {
         return;
     }
     let footer_text = if app.searching {
-        "[↵] apply  [Esc] clear"
+        "[↑↓] move  [↵] resume  [tab] apply  [esc] clear"
     } else if app.details_open {
-        "[↑↓] move  [←] back  [↵] resume  [s] star/unstar  [e] edit  [d] delete  [q] quit"
+        "[/] search  [↑↓] move  [←] back  [↵] resume  [s] star/unstar  [e] edit  [d] delete  [q] quit"
     } else {
         "[/] search  [↑↓] move  [↵] resume  [→] details  [s] star/unstar  [e] edit  [d] delete  [q] quit"
     };
     let mut block = Block::default().borders(Borders::TOP);
+    if !app.searching && !app.query.is_empty() {
+        block = block.title("[esc] clear filter");
+    }
     if let Some(status) = app.status() {
         block = block.title(Line::from(status).right_aligned());
     }
