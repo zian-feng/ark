@@ -320,10 +320,9 @@ impl Cli {
                 }),
                 None,
             ) => {
-                for session in core::list::list_sessions()?
-                    .into_iter()
-                    .filter(|session| session.id != session.session_id)
-                {
+                for session in core::list::list_sessions()?.into_iter().filter(|session| {
+                    session.id != session.session_id && !crate::reserved_alias(&session.id)
+                }) {
                     println!("{}", session.id);
                 }
             }
@@ -334,10 +333,9 @@ impl Cli {
                 }),
                 None,
             ) => {
-                for session in core::list::list_sessions()?
-                    .into_iter()
-                    .filter(|session| session.id == session.session_id)
-                {
+                for session in core::list::list_sessions()?.into_iter().filter(|session| {
+                    session.id == session.session_id || crate::reserved_alias(&session.id)
+                }) {
                     println!("{}", session.session_id);
                 }
             }

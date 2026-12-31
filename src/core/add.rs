@@ -75,7 +75,7 @@ pub fn add_new_session(
     if let Some(existing_alias) =
         database.find_alias_by_provider_session_id(provider.name(), session_id)?
     {
-        if existing_alias == session_id {
+        if existing_alias == session_id || crate::reserved_alias(&existing_alias) {
             bail!(
                 "{} session `{session_id}` is already saved; open it with `ark {session_id}`",
                 provider.name()
@@ -182,7 +182,19 @@ fn automatic_alias(description: &str, session_id: &str) -> String {
 }
 
 fn next_available_alias(database: &Database, base_id: &str) -> Result<String> {
-    if database.find_session_id_by_alias(base_id)?.is_none() {
+    let fallback;
+    let base_id = if crate::reserved_alias(base_id) {
+        let suffix = "-session";
+        let prefix: String = base_id
+            .chars()
+            .take(MAX_ALIAS_LENGTH - suffix.len())
+            .collect();
+        fallback = format!("{}{suffix}", prefix.trim_end_matches('-'));
+        &fallback
+    } else {
+        base_id
+    };
+    if !crate::reserved_alias(base_id) && database.find_session_id_by_alias(base_id)?.is_none() {
         return Ok(base_id.to_owned());
     }
 
@@ -195,7 +207,9 @@ fn next_available_alias(database: &Database, base_id: &str) -> Result<String> {
             .trim_end_matches('-')
             .to_owned();
         let candidate = format!("{prefix}{suffix}");
-        if database.find_session_id_by_alias(&candidate)?.is_none() {
+        if !crate::reserved_alias(&candidate)
+            && database.find_session_id_by_alias(&candidate)?.is_none()
+        {
             return Ok(candidate);
         }
     }

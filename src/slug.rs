@@ -39,6 +39,9 @@ pub fn user_slugify(input: &str) -> anyhow::Result<String> {
     if slug.chars().count() > MAX_USER_ALIAS_LENGTH {
         anyhow::bail!("alias must be at most {MAX_USER_ALIAS_LENGTH} characters");
     }
+    if crate::reserved_alias(&slug) {
+        anyhow::bail!("`{slug}` is a reserved Ark command. Try `{slug}-session` instead.");
+    }
     Ok(slug)
 }
 
@@ -123,6 +126,19 @@ mod tests {
     fn user_slug_is_not_shortened() {
         let alias = "this-is-an-intentionally-long-user-defined-alias";
         assert_eq!(slugify(alias), alias);
+    }
+
+    #[test]
+    fn rejects_commands_after_normalization() {
+        for name in ["add", "Purge!", "prune", "auto", "list", "LS", "help"] {
+            assert!(
+                user_slugify(name)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("reserved Ark command")
+            );
+        }
+        assert_eq!(user_slugify("Purge Session").unwrap(), "purge-session");
     }
 
     #[test]

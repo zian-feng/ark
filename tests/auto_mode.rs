@@ -313,6 +313,36 @@ fn retry_window_excludes_sessions_created_after_command_exit() {
 }
 
 #[test]
+fn reserved_aliases_are_safe_for_new_and_existing_sessions() -> anyhow::Result<()> {
+    let f = Fixture::new();
+    f.run(&["ls"]);
+    let db = rusqlite::Connection::open(f.home().join(".ark/ark.db"))?;
+    db.execute_batch(
+        "INSERT INTO sessions(id,session_id,provider,cwd,created_at)
+        VALUES ('purge','legacy-id','codex','/','2026-01-01'),
+               ('purge-session','taken','codex','/','2026-01-01')",
+    )?;
+    assert_eq!(f.run(&["_complete", "session-ids"]).stdout, b"legacy-id\n");
+    assert_eq!(f.run(&["_complete", "aliases"]).stdout, b"purge-session\n");
+    let rejected = f
+        .command()
+        .args(["update", "legacy-id", "--alias", "LS!"])
+        .output()?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("reserved Ark command"));
+    f.run(&["update", "legacy-id", "--alias", "recovered"]);
+    f.pre("codex", "100");
+    f.rollout(
+        "new-session",
+        Utc::now(),
+        r#"{"type":"event_msg","payload":{"type":"user_message","message":"Purge!"}}"#,
+    );
+    let saved = f.post("100");
+    assert!(String::from_utf8_lossy(&saved.stdout).contains("purge-session-2"));
+    Ok(())
+}
+
+#[test]
 fn completion_endpoint_lists_saved_ark_keys() {
     let f = Fixture::new();
     f.pre("codex", "100");

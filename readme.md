@@ -25,6 +25,15 @@ Forwarding from Antigravity shares the title and up to five recent explicit
 requests with the target provider. It requires a readable JSONL transcript.
 Remote and multi-workspace conversations are unsupported.
 
+## Reserved aliases
+
+Ark reserves command names and shortcuts, including `help`, `ls` and `purge`.
+For example, typing `Purge!` as an alias produces a validation error after
+normalization. Auto-save suggests `purge-session` or `purge-session-2` if taken.
+
+If an older alias conflicts with a command, open it from the picker or use
+its native ID. Rename it with `ark update <session-id> --alias new-name`.
+
 ## Searching the session picker
 
 Press `/` in the list or details view. Type words in any order, such as
