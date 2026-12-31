@@ -56,7 +56,7 @@ pub fn post(pid: u32) -> Result<()> {
         if pending_session.expired(now) {
             eprintln!(
                 "Ark: auto-save expired for {} in {}: {}. Use `ark add <session-id>`.",
-                pending_session.provider,
+                core::provider_label(&pending_session.provider),
                 pending_session.cwd.display(),
                 pending_session
                     .last_error
@@ -68,7 +68,7 @@ pub fn post(pid: u32) -> Result<()> {
         if pending_session.conflicted {
             eprintln!(
                 "Ark: overlapping {} commands in {}; cannot identify the owning terminal. Use `ark add <session-id>`.",
-                pending_session.provider,
+                core::provider_label(&pending_session.provider),
                 pending_session.cwd.display()
             );
             continue;
@@ -107,7 +107,7 @@ pub fn post(pid: u32) -> Result<()> {
                 if scan.sessions.len() > 1 {
                     eprintln!(
                         "Ark: multiple {} sessions match this command ({}); use `ark add <session-id>`.",
-                        provider.name(),
+                        core::provider_label(provider.name()),
                         scan.sessions
                             .iter()
                             .map(|s| s.session_id.as_str())
@@ -128,7 +128,11 @@ pub fn post(pid: u32) -> Result<()> {
                     match saved {
                         Ok(saved) => {
                             if let Some(saved) = saved {
-                                println!("Ark: saved `{}` ({})", saved.id, saved.provider);
+                                println!(
+                                    "Ark: saved `{}` ({})",
+                                    saved.id,
+                                    core::provider_label(&saved.provider)
+                                );
                             }
                             continue;
                         }
@@ -184,7 +188,8 @@ fn prompt_and_save(session: DiscoveredSession) -> Result<Option<Session>> {
                     alias_input = answer;
                     Some(alias)
                 }
-                Ok(AliasAnswer::Automatic | AliasAnswer::Skip) => None,
+                Ok(AliasAnswer::Skip) => return Ok(None),
+                Ok(AliasAnswer::Automatic) => None,
                 Err(error) => {
                     prompt_error = Some(error.to_string());
                     alias_input = answer;
@@ -225,7 +230,11 @@ fn print_auto_prompt(
     writeln!(stdout)?;
     writeln!(stdout, "┌  Ark")?;
     writeln!(stdout, "│")?;
-    writeln!(stdout, "◇  Detected a {} session", session.provider)?;
+    writeln!(
+        stdout,
+        "◇  Detected a {} session",
+        core::provider_label(session.provider)
+    )?;
     writeln!(stdout, "│  {directory}")?;
     writeln!(stdout, "│")?;
     writeln!(stdout, "◆  Suggested alias")?;
@@ -237,7 +246,7 @@ fn print_auto_prompt(
     writeln!(stdout, "│")?;
     writeln!(
         stdout,
-        "└  ↵ save suggestion · type an alias + ↵ to rename · q skip"
+        "└  ↵ save suggestion · type an alias + ↵ to rename · [esc] skip"
     )?;
     write!(stdout, "› {alias_input}")?;
     stdout.flush()?;
@@ -247,9 +256,7 @@ fn print_auto_prompt(
 fn read_alias_answer(initial_input: &str) -> Result<AliasAnswer> {
     let _raw_mode = RawMode::enable()?;
 
-    if !initial_input.is_empty() {
-        return read_named_alias(initial_input.to_owned(), true);
-    }
+    let mut alias = initial_input.to_owned();
 
     loop {
         let Event::Key(key) = event::read()? else {
@@ -260,49 +267,13 @@ fn read_alias_answer(initial_input: &str) -> Result<AliasAnswer> {
         }
 
         match key.code {
-            KeyCode::Enter => return Ok(AliasAnswer::Automatic),
-            KeyCode::Char('q' | 'Q')
-                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-            {
-                return Ok(AliasAnswer::Skip);
-            }
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(AliasAnswer::Skip);
-            }
-            KeyCode::Char(character)
-                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
-            {
-                return read_named_alias(character.to_string(), false);
-            }
-            _ => {}
-        }
-    }
-}
-
-fn read_named_alias(mut alias: String, mut untouched_prefill: bool) -> Result<AliasAnswer> {
-    redraw_alias_input(&alias)?;
-
-    loop {
-        let Event::Key(key) = event::read()? else {
-            continue;
-        };
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        match key.code {
+            KeyCode::Enter if alias.trim().is_empty() => return Ok(AliasAnswer::Automatic),
             KeyCode::Enter => return Ok(AliasAnswer::Named(alias)),
             KeyCode::Backspace => {
                 alias.pop();
-                untouched_prefill = false;
                 redraw_alias_input(&alias)?;
             }
-            KeyCode::Char('q' | 'Q')
-                if untouched_prefill
-                    && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT) =>
-            {
-                return Ok(AliasAnswer::Skip);
-            }
+            KeyCode::Esc => return Ok(AliasAnswer::Skip),
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 return Ok(AliasAnswer::Skip);
             }
@@ -310,7 +281,6 @@ fn read_named_alias(mut alias: String, mut untouched_prefill: bool) -> Result<Al
                 if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
             {
                 alias.push(character);
-                untouched_prefill = false;
                 redraw_alias_input(&alias)?;
             }
             _ => {}

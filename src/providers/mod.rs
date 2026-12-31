@@ -1,3 +1,4 @@
+mod agy;
 mod claude;
 mod codex;
 pub mod discovery;
@@ -62,15 +63,17 @@ pub trait Provider {
 
 static CLAUDE: claude::ClaudeProvider = claude::ClaudeProvider;
 static CODEX: codex::CodexProvider = codex::CodexProvider;
+static AGY: agy::Agy = agy::Agy;
 
-fn all_providers() -> [&'static dyn Provider; 2] {
-    [&CLAUDE, &CODEX]
+fn all_providers() -> [&'static dyn Provider; 3] {
+    [&CLAUDE, &CODEX, &AGY]
 }
 
 pub fn get_provider(name: &str) -> Option<&'static dyn Provider> {
     match name {
         "claude" => Some(&CLAUDE),
         "codex" => Some(&CODEX),
+        "agy" | "gemini" => Some(&AGY),
         _ => None,
     }
 }

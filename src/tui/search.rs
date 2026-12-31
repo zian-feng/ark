@@ -26,7 +26,7 @@ pub fn results<'a>(sessions: &'a [SessionSummary], query: &str) -> Vec<Hit<'a>> 
             let fields = [
                 alias,
                 &session.session_id,
-                &session.provider,
+                crate::core::provider_label(&session.provider),
                 &session.description,
             ];
             let folded = fields.map(|s| s.chars().flat_map(char::to_lowercase).collect::<String>());

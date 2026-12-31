@@ -4,6 +4,27 @@
 
 <!-- insert logo .png/.svg -->
 
+## Google Antigravity CLI
+
+Ark displays local Antigravity conversations as `gemini` and launches `agy`.
+Both names work with `--provider` and `ark fwd`. This integration
+doesn't read sessions from the separate Gemini CLI.
+
+```sh
+agy conversations list --limit 0
+ark add <conversation-id> my-project
+ark my-project
+ark fwd my-project claude
+ark fwd my-codex-session agy
+```
+
+Use the full conversation UUID. Ark detects the provider automatically, or
+you can specify `--provider agy`. Ark reads the local summary index under
+`~/.gemini/antigravity-cli/` for the title and a single local workspace.
+Forwarding from Antigravity shares the title and up to five recent explicit
+requests with the target provider. It requires a readable JSONL transcript.
+Remote and multi-workspace conversations are unsupported.
+
 ## Searching the session picker
 
 Press `/` in the list or details view. Type words in any order, such as

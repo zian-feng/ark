@@ -373,7 +373,11 @@ fn zsh_does_not_spawn_ark_without_pending_and_filters_headless_commands() {
         ark_preexec 'echo codex'
         ark_preexec 'codex exec "task"'
         ark_preexec 'claude -p "task"'
+        ark_preexec 'agy conversations list'
+        ark_preexec 'agy --prompt "task"'
+        ark_preexec 'agy -r saved'
         [[ ! -f "$HOME/calls" ]] || exit 1
+        ark_preexec 'agy'
         ark_preexec 'codex .'
         mkdir -p "$HOME/.ark/pending"
         print '[]' > "$HOME/.ark/pending/$$.json"
@@ -394,7 +398,85 @@ fn zsh_does_not_spawn_ark_without_pending_and_filters_headless_commands() {
     );
     let calls = fs::read_to_string(f.home().join("calls")).unwrap();
     let lines: Vec<_> = calls.lines().collect();
-    assert_eq!(lines.len(), 2, "{calls}");
-    assert!(lines[0].starts_with("_hook pre --provider codex --cwd "));
-    assert!(lines[1].starts_with("_hook post --pid "));
+    assert_eq!(lines.len(), 3, "{calls}");
+    assert!(lines[0].starts_with("_hook pre --provider agy --cwd "));
+    assert!(lines[1].starts_with("_hook pre --provider codex --cwd "));
+    assert!(lines[2].starts_with("_hook post --pid "));
+}
+
+#[cfg(unix)]
+#[test]
+fn antigravity_local_session_lifecycle() -> anyhow::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let id = "550e8400-e29b-41d4-a716-446655440000";
+    let root = f.home().join(".gemini/antigravity-cli");
+    let logs = root.join("brain").join(id).join(".system_generated/logs");
+    fs::create_dir_all(&logs)?;
+    fs::create_dir_all(root.join("conversations"))?;
+    let db = rusqlite::Connection::open(root.join("conversation_summaries.db"))?;
+    db.execute_batch("CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, workspace_uris TEXT, title TEXT, preview TEXT, last_modified_time TEXT, non_top_level INTEGER DEFAULT 0)")?;
+    let bin = f.home().join("bin");
+    fs::create_dir(&bin)?;
+    for name in ["agy", "claude"] {
+        let mock = bin.join(name);
+        fs::write(
+            &mock,
+            "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > \"$HOME/launch\"\n",
+        )?;
+        fs::set_permissions(mock, fs::Permissions::from_mode(0o755))?;
+    }
+    let run = |args: &[&str]| {
+        let out = f.command().env("PATH", &bin).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    f.pre("agy", "100");
+    fs::write(root.join(format!("conversations/{id}.db")), "")?;
+    let now = Utc::now();
+    let uri = format!("file://{}", f.home().display()).replace(' ', "%20");
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES (?1,?2,'Blue Lantern','Preview',?3,0)",
+        rusqlite::params![
+            id,
+            json!([uri]).to_string(),
+            now.format("%Y-%m-%d %H:%M:%S%.6f%:z").to_string()
+        ],
+    )?;
+    let user = json!({"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":now,"step_index":0,"content":"<USER_REQUEST>Build the gateway</USER_REQUEST><ADDITIONAL_METADATA>PRIVATE</ADDITIONAL_METADATA>"});
+    #[cfg(target_os = "macos")]
+    let user = {
+        let mut user = user;
+        user["created_at"] = json!(now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        user
+    };
+    let tool = json!({"type":"GENERIC","source":"MODEL","content":"PRIVATE"});
+    fs::write(logs.join("transcript.jsonl"), format!("{user}\n{tool}\n"))?;
+    assert!(String::from_utf8(f.post("100").stdout)?.contains("blue-lantern` (gemini)"));
+    run(&["rm", "blue-lantern"]);
+    f.pre("agy", "101");
+    let mut resumed = user.clone();
+    resumed["created_at"] = json!(now - Duration::days(1));
+    fs::write(
+        logs.join("transcript.jsonl"),
+        format!("{resumed}\n{tool}\n"),
+    )?;
+    assert!(f.post("101").stdout.is_empty());
+    assert!(run(&["_complete", "aliases"]).is_empty());
+    run(&["add", id, "demo"]);
+    assert!(run(&["ls"]).contains("Blue Lantern"));
+    assert!(run(&["ls"]).contains("gemini"));
+    run(&["demo"]);
+    let launch = || fs::read_to_string(f.home().join("launch")).unwrap();
+    assert!(launch().ends_with(&format!("--conversation\n{id}\n")));
+    assert!(run(&["prune", "--missing", "-p"]).contains("0 eligible"));
+    run(&["fwd", "demo", "claude"]);
+    assert!(launch().contains("Build the gateway") && !launch().contains("PRIVATE"));
+    run(&["fwd", "demo", "gemini"]);
+    assert!(launch().contains("--prompt-interactive\nYou are taking over"));
+    Ok(())
 }

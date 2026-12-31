@@ -9,11 +9,16 @@ ark_preexec() {
   words=("${(@Q)${(z)1}}")
   local provider="${words[1]:t}"
   case "$provider" in
-    codex|claude) ;;
+    codex|claude|agy) ;;
     *) return 0 ;;
   esac
   local word
   for word in "${words[@]:1}"; do
+    if [[ "$provider" == agy ]]; then
+      case "$word" in
+        --prompt|--prompt=*|--print=*|-p=*|--hub|--remote-agent|--conversation|--resume|-r|-c|--continue|acp|agent|agents|agentview|changelog|conversations|help|install|mic-serve|models|plugin|plugins|remote-control|server|usage) return 0 ;;
+      esac
+    fi
     case "$word" in
       exec|e|-p|--print|--help|-h|--version|-V|login|logout|mcp|completion|update|doctor|';'|'&&'|'||'|'|'|'&'|'>'|'<') return 0 ;;
     esac

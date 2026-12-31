@@ -127,11 +127,15 @@ pub fn render(frame: &mut Frame, app: &App) {
             spans.push(Span::raw(
                 " ".repeat(ALIAS_DISPLAY_LENGTH + 2 - alias.chars().count()),
             ));
-            spans.extend(marked(&session.provider, &hit.marks[2], Style::default()));
+            spans.extend(marked(
+                crate::core::provider_label(&session.provider),
+                &hit.marks[2],
+                Style::default(),
+            ));
             if !panel_open {
-                spans.push(Span::raw(
-                    " ".repeat(10usize.saturating_sub(session.provider.len())),
-                ));
+                spans.push(Span::raw(" ".repeat(10usize.saturating_sub(
+                    crate::core::provider_label(&session.provider).len(),
+                ))));
                 spans.extend(marked(
                     &session.description,
                     &hit.marks[3],
@@ -207,7 +211,11 @@ fn render_panel(
     let details = vec![
         field("Alias: ", alias, 0),
         field("Session ID: ", &session.session_id, 1),
-        field("Provider: ", &session.provider, 2),
+        field(
+            "Provider: ",
+            crate::core::provider_label(&session.provider),
+            2,
+        ),
         Line::from(format!("Directory: {}", session.cwd.display())),
         Line::default(),
         Line::from("Description:"),

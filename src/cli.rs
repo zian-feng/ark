@@ -62,7 +62,7 @@ enum Command {
         /// Source Ark alias or native session ID.
         key: String,
 
-        /// Provider for the new session, such as `claude` or `codex`.
+        /// Target provider: claude, codex or agy (Antigravity, alias gemini).
         target_provider: String,
     },
 
@@ -201,7 +201,11 @@ impl Cli {
                     provider.as_deref(),
                     description.as_deref(),
                 )?;
-                println!("Added `{}` ({} session)", session.id, session.provider);
+                println!(
+                    "Added `{}` ({} session)",
+                    session.id,
+                    core::provider_label(&session.provider)
+                );
             }
 
             (Some(Command::Rm { key }), None) => {
@@ -228,10 +232,12 @@ impl Cli {
             ) => match core::forward::forward_session(&key, &target_provider)? {
                 Some(session) => println!(
                     "Ark: forwarded `{key}` to {} as `{}`.",
-                    session.provider, session.id
+                    core::provider_label(&session.provider),
+                    session.id
                 ),
                 None => println!(
-                    "Ark: forwarded `{key}` to `{target_provider}`, but could not locate its new session afterward."
+                    "Ark: forwarded `{key}` to `{}`, but could not locate its new session afterward.",
+                    core::provider_label(&target_provider)
                 ),
             },
 
@@ -432,7 +438,11 @@ fn cleanup(policy: core::prune::Policy, preview: bool) -> Result<()> {
                 Ok(n) => format!("{n} days ago"),
                 Err(_) => "unknown".to_owned(),
             };
-            println!("{:<width$}  {:<10}  {age}", row.id, row.provider);
+            println!(
+                "{:<width$}  {:<10}  {age}",
+                row.id,
+                core::provider_label(&row.provider)
+            );
         }
     }
     println!("{count} eligible · {} starred protected", plan.protected);
@@ -514,7 +524,7 @@ fn print_list() -> Result<()> {
         }
         print!(
             "  {:<provider_width$}",
-            session.provider,
+            core::provider_label(&session.provider),
             provider_width = layout.provider_width
         );
         if layout.description_width > 0 {
@@ -555,7 +565,7 @@ impl ListLayout {
             .max("ALIAS".chars().count());
         let provider_width = sessions
             .iter()
-            .map(|session| session.provider.chars().count())
+            .map(|session| core::provider_label(&session.provider).chars().count())
             .max()
             .unwrap_or(0)
             .max("PROVIDER".chars().count());

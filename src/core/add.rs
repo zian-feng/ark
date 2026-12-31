@@ -223,7 +223,8 @@ fn choose_description(
         .and_then(normalize_automatic_description)
         .unwrap_or_else(|| {
             format!(
-                "{provider} session {}",
+                "{} session {}",
+                super::provider_label(provider),
                 &session_id[..session_id.len().min(8)]
             )
         }))

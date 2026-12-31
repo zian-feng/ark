@@ -10,7 +10,8 @@ ark auto on
 
 Keep `eval "$(ark init zsh)"` in `~/.zshrc` for new terminals. `ark auto on`
 prompts for an alias after each detected session; press Enter for Ark's
-suggestion, type your own alias, or press `q` to skip. Use
+suggestion, type your own alias, or press Esc to skip, even after typing.
+The letter `q` is available for aliases. Use
 `ark auto on --silent` to save with generated aliases without prompting, and
 `ark auto off` to disable it. `ark auto` toggles auto mode while preserving the
 chosen prompt/silent behavior.
@@ -25,12 +26,13 @@ your `.zshrc` must still initialize it (for example,
 
 ## Detection and retries
 
-- Direct interactive `codex` and `claude` commands create a per-shell pending
+- Direct interactive `codex`, `claude` and `agy` commands create a per-shell pending
   record. Headless commands such as `codex exec` and `claude -p` are ignored.
 - An ordinary prompt without a pending file does not launch Ark at all.
 - After exit, discovery examines Codex's date directories covering the command
-  (plus adjacent dates for timezone boundaries), or Claude's matching project
-  directory. It does not recursively scan the whole history.
+  (plus adjacent dates for timezone boundaries), Claude's matching project
+  directory, or recently modified top-level Antigravity summaries and their
+  first transcript step. It does not recursively scan the whole history.
 - Only transcripts created during that command, with the matching working
   directory, qualify. This path captures **new sessions**, not existing sessions
   resumed from an earlier invocation. Use `ark add <session-id>` for those.
